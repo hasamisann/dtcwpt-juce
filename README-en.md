@@ -10,7 +10,7 @@ This library is a C++20 JUCE module implementing the Dual-Tree Complex Wavelet P
 
 The Short-Time Fourier Transform (STFT), widely used in real-time audio effects, uses a fixed window length across all frequencies, so high frequency resolution at low frequencies and high time resolution at high frequencies cannot be achieved simultaneously; frame buffering also introduces window-length-dependent latency. The Constant-Q Transform (CQT) achieves finer low-frequency resolution and finer high-frequency time resolution via a logarithmic (constant-Q) frequency grid, but its band layout is fixed to a logarithmic scale. Moreover, the classical CQT is not invertible, and invertible real-time formulations (such as nonstationary Gabor frames with slicing) add design complexity and require managing delay-vs-resolution trade-offs and blocking artifacts under coefficient modification.
 
-DT-CWPT uses two parallel filter banks (real and imaginary trees) forming an approximate Hilbert pair, yielding nearly shift-invariant magnitude and separated phase. Because each two-channel stage uses perfect-reconstruction filter banks, perfect reconstruction holds for any valid binary tree topology.
+In contrast, DT-CWPT simultaneously provides real-time execution, multiresolution analysis over any valid binary tree topology, direct manipulation of separated magnitude and phase, and perfect reconstruction. Two parallel filter banks (real and imaginary trees) form an approximate Hilbert pair, yielding nearly shift-invariant magnitude and separated phase, while perfect-reconstruction filter banks at every stage guarantee perfect reconstruction for any valid binary tree topology.
 
 | Method | Time-Frequency Tiling | Band Layout Flexibility | Real-Time Perfect Reconstruction and Properties |
 |---|---|---|---|
@@ -24,7 +24,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 #### Key Features
 
-- Arbitrary valid binary tree topologies up to depth 12 (up to 4096 leaf bands for a full packet), including full packet, wavelet tree, and mixed-depth trees
+- Arbitrary valid binary tree topologies up to depth 12 (up to 4096 bands for a full packet), including full packet, wavelet tree, and mixed-depth trees
 - Perfect reconstruction for any valid topology with automatic inter-band delay compensation before band processing
 - Streaming execution independent of host buffer size (work per call scales proportionally with block length; blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
 - Per-band and cross-band processing via `BandProcessor` and `makeLambdaProcessor()`
