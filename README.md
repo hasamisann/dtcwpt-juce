@@ -1,522 +1,361 @@
 # DT-CWPT
 
-JUCE 8.x 向け Dual-Tree Complex Wavelet Packet Transform ライブラリ
+JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 [English](README-en.md) | 日本語
 
----
-
 ## 概要
 
-本ライブラリは、Dual-Tree Complex Wavelet Packet Transform（Bayram & Selesnick, 2008）を JUCE モジュールとして実装したものです。設定可能なツリートポロジーにより、デュアルツリー複素ウェーブレットフィルタバンクを用いてオーディオ信号のサブバンド分解を行い、完全再構成で出力を復元します。コールバックインターフェースにより、解析と合成の間で複素サブバンドに対するユーザー定義の処理が可能です。
+本ライブラリは、Bayram & Selesnick（2008）のDual-Tree Complex Wavelet Packet Transform（DT-CWPT）をJUCEモジュールとして実装したC++20ライブラリです。任意の有効な二分木トポロジーでオーディオ信号を複素サブバンドへ分解し、コールバック経由で帯域処理を行ったのち、完全再構成で出力信号を復元します。
 
-昨今の楽曲制作では、ボコーダーやケプストラムモーフィングといった2音を合成するエフェクトや、STFTを用いて周波数領域で直接音声を操作するエフェクトがサウンドデザインに広く用いられています。しかし、STFTの不確定性原理により、低域の高い周波数分解能と高域の高い時間分解能が両立できず、トランジェントの精度と周波数解像度のどちらかを犠牲にする必要があります。そこで、多重解像度解析である複素ウェーブレットパケット変換を用いることで、低域の高い周波数分解能と高域の高い時間分解能を両立しながら周波数軸での処理を実現します。また、複素ウェーブレットパケット変換の振幅の時間変化はその帯域の振幅包絡の情報を、位相の時間変化はその帯域の周波数の情報を持ちます。そのため、一方の音声のエンベロープのみ、あるいは音色のみをもう一方の音声に合成させる処理に適しており、より高い精度で2音を合成するエフェクトが実現できます。
+リアルタイムの音響エフェクトで広く使われるSTFTは窓長が全帯域で固定のため、低域の周波数分解能と高域の時間分解能を同時に高められません。フレーム長に応じたレイテンシーも発生します。一方、CQTは対数的な周波数配置（一定Q値）によって低域の周波数分解能と高域の時間分解能を両立しますが、帯域分割が対数スケールに固定されます。また、古典的なCQTは非可逆であり、非定常ガボールフレームやスライス処理で可逆化・リアルタイム化する場合も設計が複雑になり、遅延と低域分解能のトレードオフや係数変更時のブロックアーティファクトへの配慮が必要です。
 
----
+DT-CWPTは実部と虚部の2本の並列フィルタバンクで近似ヒルベルト対を構成し、入力の時間シフトに対してほぼ不変な振幅と分離された位相を得ます。また、各段に完全再構成フィルタバンクを用いるため、任意の有効な二分木トポロジーで完全再構成が成り立ちます。
 
-## 動作要件
+| 方式 | 時間周波数分割 | 周波数分割の自由度 | リアルタイムでの完全再構成と特徴 |
+|---|---|---|---|
+| STFT | 全帯域で均一（窓長固定） | 線形等間隔に固定 | オーバーラップ加算（COLA条件）で完全再構成可能だが、窓長依存の遅延と時間周波数トレードオフが生じる |
+| CQT | 低域は高周波数分解能、高域は高時間分解能 | 対数スケール（一定Q値）に固定 | 古典的CQTは非可逆。可逆・リアルタイム化にも非定常ガボールフレームやスライス処理などの設計が必要 |
+| DT-CWPT | ノード深度に応じた多重解像度分割 | 任意の有効な二分木トポロジーで指定可能 | フィルタバンクで完全再構成でき、近似ヒルベルト対により振幅と位相を分離して扱える |
 
-- JUCE: 8.0.12 で動作確認済み（6.x 以降でも動作する可能性がありますが保証はされません）
-- C++: C++20 以降（C++20 で動作確認済み）
+こうした多重解像度分割と振幅・位相の分離により、ボコーダーやスペクトルモーフィングなどのクロスシンセシスや、スペクトルゲーティングに適しています。一方の信号の振幅をもう一方の信号の位相と組み合わせる処理や、高域のトランジェントを保ちながら低域を細かく制御する処理をリアルタイムで実装できます。
 
----
+## 特徴と動作要件
 
-## 特徴
+#### 主な特徴
 
-- 設定可能なツリートポロジー: フルパケット、ウェーブレットツリー、または任意の混合深度二分木
-- 任意の有効なトポロジーに対する完全再構成
-- `BandProcessor` インターフェースによるプラグイン可能なサブバンド処理（バンドごとまたはクロスバンド）
-- Re/Im から Magnitude/Phase への変換（インプレース対応）
-- パラレル解析のためのサイドチェーン入力
-- 自動バンド間遅延補償によるサンプル精度のステートフルフィルタリング
+- 最大深度12（フルパケット時最大4096リーフバンド）までの任意の有効な二分木トポロジー（フルパケット、ウェーブレットツリー、混合深度）
+- 任意の有効トポロジーに対する完全再構成と、バンド処理前の自動バンド間遅延補償
+- ホストバッファサイズに依存しないストリーミング処理（処理量は渡したブロック長に比例して均等配分され、`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割）
+- `BandProcessor`インターフェースおよび`makeLambdaProcessor()`による帯域単位・クロスバンド処理
+- オーディオスレッドでの一時バッファ確保を避けるインプレース対応のRe/Im⇔Magnitude/Phase変換
+- メイン入力と並列に解析するサイドチェーン入力サポート
+- `prepareToPlay()`での事前トポロジー検証と強い例外安全（検証失敗や確保失敗時も既存の準備済み状態を保持）
 
----
+#### 動作要件
 
-## プロジェクト構成
+- JUCE: 8.0.12でテスト設定済み（依存モジュールは`juce_core`と`juce_audio_basics`）
+- C++標準: C++20以降（`dtcwpt.h`で`minimumCppStandard: 20`を指定）
+- CMake: 3.22以降（ユニットテストのビルド時）
+- 対応チャンネル数: 1チャンネル（モノラル）または2チャンネル（ステレオ）
+- オーディオバッファ型: `juce::AudioBuffer<double>`
 
+#### プロジェクト構成
+
+```text
+dtcwpt/                              <- JUCEモジュールルート
+├── dtcwpt.h                         <- マスターヘッダとJUCEモジュール宣言
+├── dtcwpt.cpp                       <- Unityビルド用コンパイル単位
+├── dtcwpt_processor.h/.ipp          <- メインエンジン（DTCWPTProcessor）
+├── dtcwpt_analysis_node.h/.ipp      <- 解析フィルタバンクノード
+├── dtcwpt_analysis_node_factory.h/.ipp <- ノードID別の解析ノード生成
+├── dtcwpt_analysis_scheduler.h/.ipp <- ストリーミング解析スケジューラ
+├── dtcwpt_synthesis_node.h/.ipp     <- 合成フィルタバンクノード
+├── dtcwpt_stateful_filter.h/.ipp    <- ステートフルFIRフィルタ
+├── dtcwpt_delay_buffer.h/.ipp       <- バンド間遅延補償バッファ
+├── dtcwpt_topology_limits.h         <- 最大深度定数（kSupportedMaxDepth = 12）
+├── dtcwpt_topology_planner.h/.ipp   <- 二分木トポロジーと処理順序の構築
+├── dtcwpt_frequency_mapping.h/.ipp  <- グレイコード周波数対応API
+├── dtcwpt_band_processor.h/.ipp     <- BandProcessorインターフェースとラムダ実装
+├── dtcwpt_complex_utils.h/.ipp      <- Re/ImとMagnitude/Phaseの相互変換
+├── dtcwpt_filter_structs.h          <- フィルタ係数構造体
+└── dtcwpt_filter_coeffs.h           <- CDF 9/7およびKingsbury Q-shift係数
+tests/                               <- ユニットテスト（オプション）
 ```
-dtcwpt/                  <- JUCE モジュールルート
-├── dtcwpt.h             <- マスターヘッダー + モジュール宣言
-├── dtcwpt.cpp           <- Unity ビルドファイル
-├── dtcwpt_processor.h/.ipp
-├── dtcwpt_analysis_node.h/.ipp
-├── dtcwpt_synthesis_node.h/.ipp
-├── dtcwpt_stateful_filter.h/.ipp
-├── dtcwpt_delay_buffer.h/.ipp
-├── dtcwpt_topology_planner.h/.ipp
-├── dtcwpt_frequency_mapping.h/.ipp
-├── dtcwpt_band_processor.h/.ipp
-├── dtcwpt_complex_utils.h/.ipp
-├── dtcwpt_filter_structs.h
-└── dtcwpt_filter_coeffs.h
-tests/                   <- ユニットテスト（オプション）
+
+## 導入方法
+
+#### CMake
+
+`CMakeLists.txt`でC++20を有効にし、`dtcwpt/`をJUCEモジュールとして登録してターゲットへリンクします。
+
+```cmake
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+juce_add_module("path/to/dtcwpt")
+target_link_libraries(MyTarget PRIVATE dtcwpt)
 ```
 
----
+#### Projucer
 
-## 基本的な使い方
+`dtcwpt/`フォルダをProjucerプロジェクトの「Modules」セクションへドラッグして追加します。プロジェクトのC++ Language StandardはC++20以上に設定してください。
 
-### 最小構成（パススルー）
+#### ヘッダのインクルード
+
+ソースファイルではマスターヘッダをインクルードします。`dtcwpt.h`が全公開APIのヘッダをまとめて読み込みます。
+
+```cpp
+#include <dtcwpt/dtcwpt.h>
+```
+
+## クイックスタート
+
+#### 最小構成（パススルー）
+
+`BandProcessor`を登録しない場合、`DTCWPTProcessor`は解析から合成までの完全再構成パススルーとして動作します。
 
 ```cpp
 #include <dtcwpt/dtcwpt.h>
 
-// プロセッサを作成
 dtcwpt::DTCWPTProcessor processor;
 
-// トポロジーを設定
 dtcwpt::TopologyConfig config;
 config.destinations = {"LLL", "LLH", "LHL", "LHH", "HLL", "HLH", "HHL", "HHH"};
-config.maxDepth = 12; // 任意指定。既定値はサポート上限
+config.maxDepth = 12; // 省略時は上限値12
 
-// 初期化
 processor.prepareToPlay(sampleRate, maxBlockSize, config, numChannels);
 
-// ホスト補償用のレイテンシーを取得
+// ホストのレイテンシー補償に設定するサンプル数
 int latency = processor.getLatency();
 
-// オーディオブロックを処理（解析 -> 合成パススルー）
-processor.processBlock(audioBuffer);
+// オーディオブロックをインプレース処理
+processor.processBlock(doubleBuffer);
 ```
 
-### バンド処理あり
+#### ラムダによるサブバンド処理と極座標変換
 
-```cpp
-// バンドごとのプロセッサを登録（例: 高周波バンドを減衰）
-processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
-    [](int bandIndex, double* re, double* im, size_t numSamples) {
-        if (bandIndex >= 4) {
-            for (size_t i = 0; i < numSamples; ++i) {
-                re[i] *= 0.5;
-                im[i] *= 0.5;
-            }
-        }
-    }
-));
-
-// processBlock() が解析と合成の間でバンドプロセッサを適用するようになります
-processor.processBlock(audioBuffer);
-```
-
-### Magnitude/Phase 処理あり
+単純なバンド単位の処理には`makeLambdaProcessor()`を使用できます。`complexToMagPhase()`と`magPhaseToComplex()`は入力と出力に同じポインタを渡すインプレース変換に対応しており、オーディオスレッドでの一時バッファ確保を省けます。
 
 ```cpp
 processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
-    [](int bandIndex, double* re, double* im, size_t n) {
-        // Magnitude/Phase に変換（インプレース: re が mag に、im が phase になる）
+    [](int /*bandIndex*/, double* re, double* im, size_t n) {
+        // インプレース変換: reがmagnitude、imがphaseになる
         dtcwpt::complexToMagPhase(re, im, re, im, n);
 
-        // Magnitude を変更（例: スペクトルゲーティング）
         for (size_t i = 0; i < n; ++i) {
-            if (re[i] < 0.01) re[i] = 0.0;  // re[i] はここでは magnitude
+            if (re[i] < 0.01) {
+                re[i] = 0.0;
+            }
         }
 
-        // Re/Im に戻す（インプレース: mag が re に、phase が im になる）
+        // インプレース逆変換: magnitudeがre、phaseがimに戻る
         dtcwpt::magPhaseToComplex(re, im, re, im, n);
     }
 ));
 ```
 
----
+#### JUCEプラグインでのfloatとdoubleの変換
 
-## 統合方法
-
-### 方法 1: Projucer
-
-`dtcwpt/` フォルダを Projucer プロジェクトの「Modules」セクションにドラッグしてください。モジュールが自動的に設定されます。
-
-### 方法 2: CMake
-
-`CMakeLists.txt` で JUCE モジュールとしてライブラリを追加します:
-
-```cmake
-# dtcwpt モジュールを登録
-juce_add_module("path/to/dtcwpt")
-
-# ターゲットにリンク
-target_link_libraries(MyTarget PRIVATE dtcwpt)
-```
-
-### ヘッダーのインクルード
+本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で事前確保した`juce::AudioBuffer<double>`を介して変換してください。
 
 ```cpp
-#include <dtcwpt/dtcwpt.h>
-```
+// prepareToPlay()内で事前に確保しておく
+// doubleBuffer.setSize(numChannels, maxBlockSize);
 
----
+const int numChannels = floatBuffer.getNumChannels();
+const int numSamples = floatBuffer.getNumSamples();
 
-## テスト
-
-`tests/` ディレクトリにユニットテストが含まれています。
-
-### テストのビルド
-
-前提条件: JUCE が環境内で利用可能であること。
-
-ビルドコマンド:
-```bash
-cmake -B build -S tests
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-```
-
-ビルドシステムは以下の順序で JUCE を自動的に検索します:
-1. システムにインストールされた JUCE（CMake の `find_package` 経由）
-2. ローカルの `../JUCE` ディレクトリ（例: git サブモジュール）
-3. CMake FetchContent による自動ダウンロード（上記のいずれも見つからない場合）
-
----
-
-## 重要な制約
-
-### 深度制限
-
-- サポートされる最大ツリー深度: 12（フル深度で最大 4096 リーフバンド）
-- `TopologyConfig::maxDepth` の既定値はこのサポート上限です
-- `prepareToPlay()` は最も深いデスティネーションパス長 (`actualDepth`) が `maxDepth` を超える構成を拒否します
-
-### トポロジー（デスティネーション）ルール
-
-`TopologyConfig::destinations` は二分ウェーブレットパケットツリーのリーフノードを定義します。
-各デスティネーションは `'L'`（ローパス）と `'H'`（ハイパス）の文字で構成されるパス文字列で、文字列の長さはノードの深度に等しくなります。
-
-デスティネーションは、すべてのノードが 0 個または 2 個の子を持つ有効な二分木の完全なリーフセットを形成しなければなりません。
-`prepareToPlay()` は最も深いデスティネーションのパス長を `actualDepth` として計算し、`actualDepth <= maxDepth` を要求します。
-
-つまり:
-
-- ノードが分割される（子を持つ）場合、L の子と H の子の両方がツリーに存在しなければなりません
-- リーフノード（デスティネーション）は子を持ちません
-- `prepareToPlay()` 実行時に、パスの長さは `maxDepth` 文字を超えてはなりません
-
-#### パス文字列のエンコーディング
-
-| パス | 意味 | 深度 | ノードインデックス |
-|------|------|------|-------------------|
-| `"L"` | ルート -> Low | 1 | 2 |
-| `"H"` | ルート -> High | 1 | 3 |
-| `"LL"` | ルート -> Low -> Low | 2 | 4 |
-| `"LH"` | ルート -> Low -> High | 2 | 5 |
-| `"HLL"` | ルート -> High -> Low -> Low | 3 | 12 |
-
-#### パス文字列と周波数の対応（グレイコード順）
-
-**パス文字列は自然な二進展開の周波数順ではありません。** ハイパスフィルタ -> 2:1 間引きの後はサブバンドのスペクトルが反転するため、H を通過した先では L と H の上下が入れ替わります。ある節点の部分木全体が覆う帯域（例: `H` 以下は上半分）は自然順どおりですが、部分木内部のリーフの並びはグレイコード順になります。
-
-規則: パスを根から辿り、「反転フラグ」が立っていない間は L = 下半分、H = 上半分、反転中は L = 上半分、H = 下半分。H を通過するたびに反転フラグを切り替えます。Re/Im 両ツリー、すべてのレベルで同じ規則です。
-
-48 kHz・深さ 3 のフルパケット（各バンド 3 kHz 幅）で、周波数の低い順に並べると次のとおりです。
-
-| 周波数帯 | 0-3k | 3-6k | 6-9k | 9-12k | 12-15k | 15-18k | 18-21k | 21-24k |
-|----------|------|------|------|-------|--------|--------|--------|--------|
-| パス | `LLL` | `LLH` | `LHH` | `LHL` | `HHL` | `HHH` | `HLH` | `HLL` |
-
-最高域は `HHH` ではなく `HLL` です。パス文字列から周波数を決めたり「H のみのパス = 最高域」と仮定したりせず、次の API を使ってください（`#include <dtcwpt/dtcwpt.h>`）。
-
-```cpp
-// 正規化周波数範囲（0 = DC, 1 = ナイキスト）
-dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL");  // {0.875, 1.0}
-auto r2 = dtcwpt::getNormalizedFrequencyRange(12);                                // ノード ID 版
-
-// 同じ深度のバンドの中での周波数順インデックス（0 = 最低域）
-std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL");                        // 7
-
-// デスティネーションを周波数順に並べ替える
-dtcwpt::sortPathsByFrequency(destinations, /*descending=*/true);
-
-// prepareToPlay() 後: 各デスティネーション（バンドインデックス順）の周波数範囲
-std::vector<dtcwpt::NormalizedFrequencyRange> ranges = processor.getDestinationFrequencyRanges();
-```
-
-#### 有効なトポロジーの例
-
-例 1: 深度 2 のフルパケット -- すべてのリーフが同じ深度。
-
-```
-         (root)
-        /      \
-       L        H           深度 1
-      / \      / \
-    LL   LH  HL   HH       深度 2 (すべてリーフ)
-
-destinations = {"LL", "LH", "HL", "HH"}    有効
-```
-
-すべての内部ノード（root、L、H）が正確に 2 つの子を持ちます。4 つのリーフがすべてリストされています。
-
-例 2: 混合深度ツリー -- 異なる深度にリーフが存在。
-
-```
-         (root)
-        /      \
-       L        H           "L" はリーフ（深度 1）
-               / \
-             HL   HH        "HL","HH" はリーフ（深度 2）
-
-destinations = {"L", "HL", "HH"}    有効
-```
-
-`L` はリーフ（子なし）。`H` は内部ノードで、`HL` と `HH` の両方の子を持ちます。
-
-例 3: 深度 3 のウェーブレットツリー -- L ブランチのみが完全に分解。
-
-```
-              (root)
-             /      \
-            L        H         "H" はリーフ（深度 1）
-           / \
-         LL   LH               "LH" はリーフ（深度 2）
-        / \
-      LLL  LLH                 "LLL","LLH" はリーフ（深度 3）
-
-destinations = {"LLL", "LLH", "LH", "H"}    有効
-```
-
-#### 無効なトポロジーの例
-
-無効 1: 兄弟ノードの欠落 -- ノード H が分割されているが、HL のみ存在（HH が欠落）。
-
-```
-         (root)
-        /      \
-       L        H
-               /
-             HL        <-- HH はどこに?
-
-destinations = {"L", "HL"}    無効 -- H は 1 つの子しか持たない
-```
-
-無効 2: パスの重複 -- `"L"` がリーフとしてリストされているが、`"LL"` は L が内部ノードであることを意味する。
-
-```
-destinations = {"L", "LL", "LH", "H"}    無効 -- L はリーフと親の両方にはなれない
-```
-
-無効 3: 不完全なリーフ -- 内部ノード L は子 LL と LH を持つが、LL のみがリストされている。
-
-```
-destinations = {"LL", "H"}    無効 -- LH が欠落（L は両方の子を持たなければならない）
-```
-
-`prepareToPlay()` は、空のデスティネーションリスト、`1..12` の範囲外の `maxDepth`、および最も深いデスティネーションパス長が設定済み `maxDepth` を超えるトポロジーを拒否します。これらの深度関連チェック以外の形状バリデーションは引き続き最小限のため、不正なツリー構造は未定義動作につながる可能性があります。`prepareToPlay()` に渡す前にトポロジーを検証してください。
-
-### 倍精度浮動小数点
-
-本ライブラリは全体を通じて `juce::AudioBuffer<double>` を使用します。JUCE の標準プラグイン API は `float` バッファを使用します。プラグインの `processBlock()` で `float` と `double` の間で変換する必要があります:
-
-```cpp
-// float -> double（処理前）
 for (int ch = 0; ch < numChannels; ++ch) {
     const float* src = floatBuffer.getReadPointer(ch);
     double* dst = doubleBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i)
+    for (int i = 0; i < numSamples; ++i) {
         dst[i] = static_cast<double>(src[i]);
+    }
 }
 
-processor.processBlock(doubleBuffer);
+juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
+                                    numChannels, numSamples);
+processor.processBlock(blockView);
 
-// double -> float（処理後）
 for (int ch = 0; ch < numChannels; ++ch) {
     const double* src = doubleBuffer.getReadPointer(ch);
     float* dst = floatBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i)
+    for (int i = 0; i < numSamples; ++i) {
         dst[i] = static_cast<float>(src[i]);
+    }
 }
 ```
 
-`doubleBuffer` は `prepareToPlay()` で事前に確保し、オーディオスレッドでのヒープ割り当てを避けてください。
+## トポロジーと周波数対応
 
----
+#### 有効なトポロジーの規則と検証
 
-## バンド処理
+`TopologyConfig::destinations`には、二分ウェーブレットパケット木のリーフノードを`'L'`（ローパス）と`'H'`（ハイパス）からなるパス文字列で指定します。文字列の長さがそのノードの深度になり、許容する深度の上限は`TopologyConfig::maxDepth`（既定値`12`、設定可能範囲`1`〜`12`、フルパケット時最大4096バンド）で指定します。
 
-### パイプライン概要
+有効なトポロジーは、すべての内部ノードがLとHの2つの子を持ち、リーフノードが子を持たない完全な二分木のリーフ集合でなければなりません。`prepareToPlay()`は内部状態を構築する前にトポロジーを検証し、以下のいずれかに該当する場合は`std::invalid_argument`を送出して既存の準備済み状態をそのまま保持します。
 
-DT-CWPT プロセッサは固定の 4 ステージパイプラインに従います:
+1. `destinations`が空である
+2. 空文字列または`'L'`・`'H'`以外の文字を含むパスがある
+3. 重複したパスがある
+4. あるパスが別パスの祖先（プレフィックス）になっている
+5. いずれかの内部ノードでLまたはHの片方の子が欠けている
+6. `maxDepth`が`1`〜`12`の範囲外、または最も深いパスの長さが`maxDepth`を超えている
 
+有効なトポロジーの例を次に示します。
+
+```text
+深度2のフルパケット:       {"LL", "LH", "HL", "HH"}
+混合深度ツリー:            {"L", "HL", "HH"}
+深度3のウェーブレット木:   {"LLL", "LLH", "LH", "H"}
 ```
+
+無効なトポロジーの例を次に示します。
+
+```text
+兄弟ノードの欠落:  {"L", "HL"}               // HにHHがない
+祖先との重複:      {"L", "LL", "LH", "H"}    // Lがリーフと内部ノードを兼ねている
+不完全なリーフ:    {"LL", "H"}               // LにLHがない
+```
+
+#### パス文字列とノードインデックス
+
+内部のトポロジープランナは1-based二分木インデックス（ルートを`1`、Lの子を`2 * i`、Hの子を`2 * i + 1`）で各ノードを識別します。
+
+| パス | 経路 | 深度 | ノードインデックス |
+|---|---|---|---|
+| `"L"` | Root -> Low | 1 | 2 |
+| `"H"` | Root -> High | 1 | 3 |
+| `"LL"` | Root -> Low -> Low | 2 | 4 |
+| `"LH"` | Root -> Low -> High | 2 | 5 |
+| `"HLL"` | Root -> High -> Low -> Low | 3 | 12 |
+
+#### パス文字列と周波数の対応（グレイコード順）
+
+パス文字列の辞書順は周波数順と一致しません。ハイパスフィルタ後の2:1間引きでサブバンドのスペクトルが反転するため、Hを1回通過するたびにその下位にあるLとHの高低が入れ替わります。根からパスを辿るとき、反転フラグがオフの間はLが下半分・Hが上半分、反転中はLが上半分・Hが下半分となり、Hを通過するたびにフラグが切り替わります。
+
+48kHz・深度3のフルパケット（各バンド3kHz幅）を低い周波数から順に並べると次のとおりです。
+
+| 周波数帯 | 0-3kHz | 3-6kHz | 6-9kHz | 9-12kHz | 12-15kHz | 15-18kHz | 18-21kHz | 21-24kHz |
+|---|---|---|---|---|---|---|---|---|
+| パス | `LLL` | `LLH` | `LHH` | `LHL` | `HHL` | `HHH` | `HLH` | `HLL` |
+
+最高域は`HHH`ではなく`HLL`になります。パス文字列から周波数を手計算せず、次の周波数マッピングAPIを利用してください。
+
+```cpp
+// 正規化周波数範囲（0.0 = DC, 1.0 = ナイキスト）
+dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL"); // {0.875, 1.0}
+auto rById = dtcwpt::getNormalizedFrequencyRange(12);                            // ノードID版
+
+// 同深度内での周波数順インデックス（0 = 最低域）
+std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL"); // 7
+
+// パス一覧を周波数順に並べ替える（第2引数trueで降順）
+dtcwpt::sortPathsByFrequency(config.destinations, /*descending=*/false);
+
+// prepareToPlay()後: 各デスティネーションの正規化周波数範囲（バンドインデックス順）
+auto ranges = processor.getDestinationFrequencyRanges();
+```
+
+## サブバンド処理とサイドチェーン
+
+#### 処理パイプライン
+
+`DTCWPTProcessor`は固定の4ステージで信号を処理します。遅延補償をバンド処理より前に配置することで、深度が異なるサブバンド間でも時刻と位相が揃った状態でクロスバンド処理を適用できます。
+
+```text
 入力 -> [解析] -> [遅延補償] -> [バンド処理] -> [合成] -> 出力
 ```
 
-| ステージ | 説明 |
-| -------- | ---- |
-| 解析 | 各デスティネーションでデュアルツリーフィルタバンクを通じて入力をサブバンドに分解 |
-| 遅延補償 | クロスバンド処理前にサブバンドの位相を揃える（自動） |
-| バンド処理 | `BandProcessor` によるユーザー定義のサブバンド処理（オプション） |
-| 合成 | 逆変換により処理済みサブバンドから出力信号を再構成 |
+1. 解析: 実部・虚部のデュアルツリーフィルタバンクで入力を各デスティネーションのサブバンドへ分解します。
+2. 遅延補償: 最も遅延が大きい経路に合わせて各サブバンドの遅延を自動で揃えます。
+3. バンド処理: 登録された`BandProcessor`を呼び出します（未登録時はパススルー）。
+4. 合成: 処理済みサブバンドから逆変換して実部・虚部ツリーの出力を平均し、出力信号を復元します。
 
-`BandProcessor` が登録されていない場合、パイプラインはパススルー（完全再構成）として動作します。
+#### BandProcessorの実装
 
-### BandProcessor インターフェース
+サブバンド処理を実装するには`dtcwpt::BandProcessor`を継承し、`setBandProcessor()`で所有権を渡します。単純なバンド単位の処理であれば`processBand()`のオーバーライドまたは`makeLambdaProcessor()`を使い、クロスバンド・クロスチャンネル・サイドチェーン参照が必要な場合は`processAllBands()`をオーバーライドします。
 
-解析と合成の間でサブバンドを処理するために `BandProcessor` インターフェースを実装します:
+- `prepare(sampleRate, maxSamplesPerBand, numBands, numChannels)`: `DTCWPTProcessor::prepareToPlay()`実行時、または準備完了後に`setBandProcessor()`を呼んだ時点で呼び出されます。作業用バッファはこの中で確保してください。
+- `processAllBands(BandData& data)`: クロスバンド処理、クロスチャンネル処理、またはサイドチェーン参照を行う場合にオーバーライドします。既定実装は全チャンネル・全バンドを走査して`processBand()`を呼び出します。
+- `processBand(bandIndex, re, im, numSamples)`: バンド単位の独立した処理を行う場合にオーバーライドします（既定実装はノーオペレーション）。
+- `reset()`: 再生再開時や`DTCWPTProcessor::reset()`の呼び出し時に内部状態を初期化します。
 
-```cpp
-class BandProcessor {
-public:
-    virtual void prepare(double sampleRate, int maxSamplesPerBand,
-                         int numBands, int numChannels) = 0;
-    virtual void processAllBands(BandData& data);   // クロスバンドアルゴリズム用にオーバーライド
-    virtual void processBand(int bandIndex, double* re, double* im,
-                             size_t numSamples);     // バンドごとの処理用にオーバーライド
-    virtual void reset() = 0;
-};
-```
+`processAllBands()`および`processBand()`はオーディオスレッドから呼ばれるため、ヒープ確保・ロック・システムコールを行わないリアルタイムセーフな実装にしてください。また、エンジンはストリーミング方式で動作するため、1回の呼び出しで各バンドに渡される`numSamples`はバンド深度とストリーム位置に応じて変化し、`0`になるバンドも生じます。
 
-- `prepare()` は `DTCWPTProcessor::prepareToPlay()` 実行時、または prepare 後に `setBandProcessor()` が呼ばれたときに呼び出されます。
-- `processAllBands()` のデフォルト実装は、すべてのチャンネルとバンドに対して反復し、各バンドで `processBand()` を呼び出します。クロスバンドまたはクロスチャンネルアルゴリズム（例: スペクトルモーフィング）にはこれをオーバーライドしてください。
-- `processBand()` のデフォルト実装はノーオペレーション（パススルー）です。単純なバンドごとの処理にはオーバーライドしてください。
-- `reset()` は再生が再開されるときに呼び出されます。
+#### サイドチェーン入力
 
-すべてのメソッドはオーディオスレッドで呼び出され、リアルタイムセーフでなければなりません（アロケーション、ロック、システムコール不可）。
-
-バンドプロセッサの登録:
+メイン入力と同じブロックのサイドチェーン信号を並列に解析し、サブバンド単位で両信号を参照できます。呼び出し方法は2通りあります。
 
 ```cpp
-processor.setBandProcessor(std::move(myBandProcessor));
-```
+// 方法1（推奨）: 2引数processBlock()で同時に渡す（maxBlockSizeを超えるブロックのチャンク分割にも対応）
+processor.processBlock(mainBuffer, &sidechainBuffer);
 
-### makeLambdaProcessor の使用
-
-単純なバンドごとの処理には、サブクラス化の代わりにコンビニエンスファクトリを使用できます:
-
-```cpp
-// BandProcessorFunc = std::function<void(int bandIndex, double* re, double* im, size_t numSamples)>
-auto bp = dtcwpt::makeLambdaProcessor(
-    [](int bandIndex, double* re, double* im, size_t numSamples) {
-        // バンドごとの処理をここに記述
-    }
-);
-processor.setBandProcessor(std::move(bp));
-```
-
-### 複素ユーティリティ（Re/Im <-> Mag/Phase）
-
-本ライブラリは、直交座標系（Re/Im）と極座標系（Magnitude/Phase）間の変換のためのユーティリティ関数を提供します。これらはバンドプロセッサ内でのマグニチュードベースのスペクトル処理に有用です。
-
-```cpp
-// Re/Im -> Magnitude/Phase
-//   mag[i] = sqrt(re[i]^2 + im[i]^2)
-//   phase[i] = atan2(im[i], re[i])
-dtcwpt::complexToMagPhase(re, im, mag, phase, n);
-
-// Magnitude/Phase -> Re/Im
-//   re[i] = mag[i] * cos(phase[i])
-//   im[i] = mag[i] * sin(phase[i])
-dtcwpt::magPhaseToComplex(mag, phase, re, im, n);
-```
-
-インプレース操作がサポートされています。入力と出力に同じポインタを渡すことができ（例: `re == mag` かつ `im == phase`）、オーディオスレッドでの一時バッファの必要性を回避します:
-
-```cpp
-// インプレース: re が magnitude に、im が phase になる
-dtcwpt::complexToMagPhase(re, im, re, im, n);
-// ... magnitude/phase を変更 ...
-// インプレース: magnitude が re に、phase が im になる
-dtcwpt::magPhaseToComplex(re, im, re, im, n);
-```
-
-### サイドチェーンサポート
-
-パラレル CWPT 解析のためにサイドチェーン信号を入力できます（例: 2 つの信号間のスペクトルモーフィング）:
-
-```cpp
-// 同じブロックの processBlock() の前に呼び出す必要があります
+// 方法2: processSidechain()を同一ブロックのprocessBlock()直前に呼ぶ
+// （サンプル数がメインと一致し、かつmaxBlockSize以下である必要がある）
 processor.processSidechain(sidechainBuffer);
 processor.processBlock(mainBuffer);
 ```
 
-`BandProcessor::processAllBands()` 内で `BandData` 経由でサイドチェーンデータにアクセスします:
+方法2でサンプル数が`maxBlockSize`を超過した場合やメインと不一致の場合は、例外を投げずにそのブロックのサイドチェーンを無効としてフォールバックします。サイドチェーンのチャンネル数はメイン入力に合わせて自動調整（不足時は末尾チャンネルを複製、超過時は切り捨て）され、サイドチェーン未入力の区間を挟んだあともデシメーション位相がメインストリームへ自動で整合されます。
+
+`BandProcessor::processAllBands()`内では`BandData::hasSidechain`を確認して`sidechainBands`を参照します。
 
 ```cpp
-void processAllBands(BandData& data) override {
-    if (data.hasSidechain) {
-        for (int ch = 0; ch < data.numChannels; ++ch) {
-            for (int b = 0; b < data.numBands; ++b) {
-                auto& main = data.bands[ch][b];
-                auto& sc   = data.sidechainBands[ch][b];
-                // sc.re, sc.im を main.re, main.im と併せて使用
-            }
+void processAllBands(dtcwpt::BandData& data) override {
+    if (!data.hasSidechain) {
+        return;
+    }
+
+    for (int ch = 0; ch < data.numChannels; ++ch) {
+        for (int b = 0; b < data.numBands; ++b) {
+            auto& main = data.bands[ch][b];
+            auto& sc = data.sidechainBands[ch][b];
+            // main.re, main.im と sc.re, sc.im（長さ main.numSamples）を使って処理
         }
     }
 }
 ```
 
-サイドチェーンのチャンネル数はメイン入力に合わせて自動的に調整されます（最後のチャンネルの複製または切り捨て）。
+## APIリファレンス
 
----
+すべて`namespace dtcwpt`に定義されています。
 
-## API リファレンス
+#### DTCWPTProcessor
 
-### DTCWPTProcessor
+コピー・ムーブ不可のメインエンジンです。
 
 ```cpp
 void prepareToPlay(double sampleRate, int maxBlockSize,
                    const TopologyConfig& config, int channelNum);
-```
-
-指定されたパラメータでプロセッサを初期化します。処理の前に呼び出す必要があります。
-
----
-
-```cpp
-void processBlock(juce::AudioBuffer<double>& buffer);
-```
-
-オーディオブロックを処理します。任意のバッファサイズを受け付けます。エンジンはストリーミング方式で、入力サンプルをそのたびに解析し、同じ区間の出力サンプルを合成します。1 回の呼び出しの処理量は渡したブロック長に比例し、ホストのバッファサイズやトポロジーの深さによらず各コールバックに均等に配分されます。`BandProcessor::processAllBands()` は 1 回の呼び出しにつき（サブバンドサンプルが得られた場合のみ）1 回呼ばれ、バンドごとのサンプル数はバンドのレベルと呼び出し位置によって異なります（0 になるバンドもあります）。`prepareToPlay()` に渡した `maxBlockSize` より長いブロックは、内部で `maxBlockSize` 以下のチャンクに分けて処理されます。
-
----
-
-```cpp
+void processBlock(juce::AudioBuffer<double>& buffer) noexcept;
+void processBlock(juce::AudioBuffer<double>& buffer,
+                  const juce::AudioBuffer<double>* sidechain) noexcept;
+void processSidechain(juce::AudioBuffer<double>& sidechainBuffer) noexcept;
 int getLatency() const;
-```
-
-サンプル数での処理レイテンシーを返します。ホストのレイテンシー補償に使用してください。値はトポロジーのフィルタ経路遅延（各デスティネーションまでの最大遅延）で決まり、ホストのバッファサイズ（`maxBlockSize`）には依存しません。
-
----
-
-```cpp
+int getTailLengthSamples() const;
 std::vector<NormalizedFrequencyRange> getDestinationFrequencyRanges() const;
-```
-
-各デスティネーション（`TopologyConfig::destinations` / `BandData` のバンドインデックス順）が覆う正規化周波数範囲（0 = DC, 1 = ナイキスト）を返します。パス文字列はグレイコード順です（上記「パス文字列と周波数の対応」参照）。メモリを確保するため、オーディオスレッドでは呼び出さないでください。
-
----
-
-```cpp
+void reset();
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-バンドプロセッサを登録します（所有権を取得）。`prepareToPlay()` が既に呼び出されている場合、プロセッサの `prepare()` を即座に呼び出します。オーディオが動作していないときに呼び出す必要があります。
+- `prepareToPlay()`: `sampleRate > 0`、`maxBlockSize > 0`、`channelNum`が`1`または`2`、および有効な`config`を要求します。検証失敗時は`std::invalid_argument`を送出し、内部状態を変更しません。
+- `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。
+- `processSidechain()`: 直後の`processBlock(buffer)`用のサイドチェーンを登録します。サンプル数は`maxBlockSize`以下かつメインと一致する必要があります。
+- `getLatency()`: トポロジーの最大フィルタ経路遅延をサンプル数で返します。ホストの`maxBlockSize`には依存しません。
+- `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。
+- `getDestinationFrequencyRanges()`: `TopologyConfig::destinations`順の正規化周波数範囲を返します。メモリを確保するためオーディオスレッドでは呼ばないでください。
+- `reset()`: 確保を行わずに全ストリーム状態をゼロ初期化し、登録済み`BandProcessor::reset()`も呼びます。オーディオ処理と並行に呼ばないでください。
+- `setBandProcessor()`: `BandProcessor`の所有権を取得します。準備完了済みであれば即座に`reset()`と`prepare()`を呼びます。オーディオ停止中に呼んでください。
 
----
-
-```cpp
-void processSidechain(juce::AudioBuffer<double>& sidechainBuffer);
-```
-
-パラレル CWPT 解析のためにサイドチェーンオーディオを入力します。メインの `processBlock()` と同じサンプル数で呼び出す必要があり、同じブロックの `processBlock()` の前に呼び出す必要があります。サンプル数は `prepareToPlay()` の `maxBlockSize` 以下でなければならず、超えた場合そのブロックのサイドチェーンは無視されます。
-
----
-
-### TopologyConfig
+#### 設定・コールバック型
 
 ```cpp
 struct TopologyConfig {
-    std::vector<std::string> destinations;  // パス文字列（例: "LLL", "LH"）
-    int maxDepth = 12;                      // 既定でサポート上限の最大ツリー深度（1-12）
+    std::vector<std::string> destinations;
+    int maxDepth = topology_limits::kSupportedMaxDepth; // 12
 };
-```
 
-ウェーブレットパケットツリーの構造を定義します。`maxDepth` の既定値はサポート上限であり、`prepareToPlay()` は `actualDepth <= maxDepth` を要求します。有効性の制約については[トポロジー（デスティネーション）ルール](#トポロジーデスティネーションルール)を参照してください。
+struct ChannelBandView {
+    double* re;
+    double* im;
+    size_t numSamples;
+};
 
----
+struct BandData {
+    std::vector<std::vector<ChannelBandView>> bands;          // bands[ch][bandIndex]
+    std::vector<std::vector<ChannelBandView>> sidechainBands; // hasSidechain == trueのとき有効
+    std::uint64_t inputStartSample = 0;                       // このコールバックの開始入力サンプル位置
+    std::size_t numInputSamples = 0;                          // このコールバックが表す入力サンプル数
+    int numChannels = 0;
+    int numBands = 0;
+    bool hasSidechain = false;
+    const std::vector<int>* destinationIds = nullptr;         // バンド順のノードID
+};
 
-### BandProcessor
-
-```cpp
 class BandProcessor {
 public:
+    virtual ~BandProcessor() = default;
     virtual void prepare(double sampleRate, int maxSamplesPerBand,
                          int numBands, int numChannels) = 0;
     virtual void processAllBands(BandData& data);
@@ -524,107 +363,83 @@ public:
                              size_t numSamples);
     virtual void reset() = 0;
 };
-```
 
-ユーザー定義サブバンド処理のための抽象インターフェース。使用方法の詳細は[バンド処理](#バンド処理)を参照してください。
-
-`prepare()` の `maxSamplesPerBand` は、1 回の `processAllBands()` で 1 つのバンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^最小デスティネーションレベル)`）です。`numSamples` は呼び出しごとに変わり、0 になることもあります。
-
----
-
-### BandData
-
-```cpp
-struct BandData {
-    std::vector<std::vector<ChannelBandView>> bands;          // bands[ch][bandIndex]
-    std::vector<std::vector<ChannelBandView>> sidechainBands; // サイドチェーン（非アクティブの場合は空）
-    int numChannels;
-    int numBands;
-    bool hasSidechain;
-    const std::vector<int>* destinationIds;  // バンド順のノード ID
-};
-```
-
-`processAllBands()` に渡される全バンド・全チャンネルのデータコンテナ。バンドインデックスは `TopologyConfig::destinations` の順序に対応します。プロセッサの内部バッファへのゼロコピーポインタを使用します。
-
----
-
-### ChannelBandView
-
-```cpp
-struct ChannelBandView {
-    double* re;           // サブバンドデータの実部へのポインタ（変更可能）
-    double* im;           // サブバンドデータの虚部へのポインタ（変更可能）
-    size_t numSamples;    // このバンドのサブバンドサンプル数
-};
-```
-
-単一チャンネルのバンドごとのデータビュー。サブバンドの Re/Im データへの変更可能なアクセスを提供します。
-
----
-
-### makeLambdaProcessor
-
-```cpp
-using BandProcessorFunc = std::function<void(int bandIndex, double* re,
-                                             double* im, size_t numSamples)>;
-
+using BandProcessorFunc =
+    std::function<void(int bandIndex, double* re, double* im, size_t numSamples)>;
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-ラムダまたは関数オブジェクトから `BandProcessor` を作成するコンビニエンスファクトリ。返されるプロセッサは `processBand()` を提供された関数に委譲します。`prepare()` と `reset()` はノーオペレーションです。
+`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^最小デスティネーションレベル)`）です。`BandData`のポインタはプロセッサ内部バッファへのゼロコピー参照です。
 
----
-
-### 複素ユーティリティ
+#### 複素変換・周波数マッピングユーティリティ
 
 ```cpp
 void complexToMagPhase(const double* re, const double* im,
                        double* mag, double* phase, size_t n);
-
 void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n);
+
+struct NormalizedFrequencyRange {
+    double lo = 0.0; // 下端（0.0 = DC）
+    double hi = 1.0; // 上端（1.0 = ナイキスト）
+};
+
+NormalizedFrequencyRange getNormalizedFrequencyRange(const std::string& path) noexcept;
+NormalizedFrequencyRange getNormalizedFrequencyRange(int nodeId) noexcept;
+std::uint64_t getFrequencyOrderIndex(const std::string& path) noexcept;
+std::uint64_t getFrequencyOrderIndex(int nodeId) noexcept;
+void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = false);
 ```
 
-直交座標系（Re/Im）と極座標系（Magnitude/Phase）間の変換。インプレース操作がサポートされています（`re == mag` かつ `im == phase` は有効）。
+`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`・`im == phase`のインプレース呼び出しに対応しています。周波数マッピング関数は`sortPathsByFrequency()`を除きすべて`noexcept`かつメモリ非確保です。
 
----
+## テスト
 
-## 技術的詳細
+`tests/`ディレクトリにCMakeベースのユニットテストスイートが含まれています。次のコマンドでビルドと実行を行えます。
 
-### 背景
+```bash
+cmake -B build -S tests
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
 
-標準的な離散ウェーブレット変換（DWT）は、反復 2 チャンネルフィルタバンク（ローパス/ハイパス解析、2 によるダウンサンプリング、および対応する合成）を通じて信号を分解します。DWT はこれをローパスブランチにのみ適用し、対数的な周波数タイリングを生成します。しかし、デシメーション付き DWT はシフト変動的であり、入力の小さな時間シフトが係数の大きな変化を引き起こします。
+`tests/CMakeLists.txt`は以下の優先順でJUCEを自動探索します。
 
-Dual-Tree Complex Wavelet Transform（DT-CWT）[1] は、近似ヒルベルト対を形成するウェーブレットを持つ 2 つの並列フィルタバンクを実行することでこれを軽減します。得られる複素係数はほぼシフト不変のマグニチュードとクリーンに分離された位相を持ちます。ウェーブレットパケット拡張（DT-CWPT）[2] はツリー構造を一般化し、ローパスとハイパスの両方のブランチをさらに分解できるようにすることで、DT-CWT の固定対数レイアウトを超えた任意の周波数タイリングを可能にします。
+1. システムにインストールされたJUCE（CMakeの`find_package(JUCE)`）
+2. リポジトリ直下の`JUCE`（`tests/CMakeLists.txt`からは`../JUCE`として参照。gitサブモジュール等のローカル配置）
+3. 上記が見つからない場合、CMakeの`FetchContent`でJUCE8.0.12を自動取得
 
-### フィルタ係数
+## 技術的詳細と参考文献
 
-本実装は 2 セットのフィルタを使用します:
+#### 理論背景
 
-| レベル | フィルタ | タップ数（lo / hi） |
-|--------|----------|---------------------|
-| 1 | CDF 9/7 双直交 | 10 / 8 |
-| >= 2 | Kingsbury Q-shift | 14 / 14 |
+標準的な離散ウェーブレット変換（DWT）は、ローパス側のみを再帰的に2分割して対数的な周波数タイリングを構成します。しかし、2:1の間引きを伴うDWTはシフト変動的であり、入力信号のわずかな時間ずれで係数が大きく変化します。
 
-2 つのツリーのフィルタセット間のハーフサンプル遅延が、ヒルベルト対関係に必要な近似 90 度位相シフトを生成します。
+Dual-Tree Complex Wavelet Transform（DT-CWT）[1]は、近似ヒルベルト対を形成する2本の並列フィルタバンクを用いることでこの問題を軽減し、ほぼシフト不変な振幅と分離された位相を得ます。さらにDual-Tree Complex Wavelet Packet Transform（DT-CWPT）[2]は、ローパス側だけでなくハイパス側も再帰的に分割できるよう木構造を一般化し、固定の対数配置にとどまらない任意の周波数タイリングを実現します。
 
-### 完全再構成
+#### フィルタ係数
 
-完全再構成は、任意の有効な二分木トポロジー（すべての内部ノードが正確に 2 つの子を持つ）に対して成立します。PR フィルタバンクの条件は:
+本実装ではノードのレベルと位置に応じて次のフィルタセットを使い分けています。レベル1の虚部ツリーには1サンプルの遅延が与えられ、レベル2以降のL分岐では実部・虚部ツリー間の半サンプル遅延差によって近似90度の位相シフトを生成します。
+
+| 対象ノード | フィルタ | 解析タップ数（h0 / h1） | 合成タップ数（g0 / g1） |
+|---|---|---|---|
+| Level 1（ルート、nodeId = 1） | CDF 9/7双直交（`CDF_RE` / `CDF_IM`） | 10 / 8 | 8 / 10 |
+| Level >= 2の偶数ノード（L分岐） | Kingsbury Q-shift（`QSHIFT14_RE` / `QSHIFT14_IM`） | 14 / 14 | 14 / 14 |
+| Level >= 2の奇数ノード（H分岐のパケット展開） | `PACKET`（`QSHIFT14_RE`と同一係数） | 14 / 14 | 14 / 14 |
+
+#### 完全再構成条件
+
+任意の有効な二分木トポロジーに対して、各2チャンネルフィルタバンクは次の完全再構成条件を満たします。
 
 $$H_0(z)G_0(z) + H_1(z)G_1(z) = 2z^{-l}$$
 
 $$H_0(-z)G_0(z) + H_1(-z)G_1(z) = 0$$
 
-### 参考文献
+#### 参考文献
 
-1. Selesnick, I. W., Baraniuk, R. G., & Kingsbury, N. G. (2005). The dual-tree complex wavelet transform. *IEEE Signal Processing Magazine*, 22(6), 123-151. https://doi.org/10.1109/MSP.2005.1550194
+1. Selesnick, I. W., Baraniuk, R. G., & Kingsbury, N. G. (2005). The dual-tree complex wavelet transform. IEEE Signal Processing Magazine, 22(6), 123-151. https://doi.org/10.1109/MSP.2005.1550194
+2. Bayram, I., & Selesnick, I. W. (2008). On the dual-tree complex wavelet packet and M-band transforms. IEEE Transactions on Signal Processing, 56(6), 2298-2310. https://doi.org/10.1109/TSP.2007.916129
 
-2. Bayram, I., & Selesnick, I. W. (2008). On the dual-tree complex wavelet packet and M-band transforms. *IEEE Transactions on Signal Processing*, 56(6), 2298-2310. https://doi.org/10.1109/TSP.2007.916129
+#### ライセンス
 
----
-
-## ライセンス
-
-MIT License - 詳細は [LICENSE](LICENSE) ファイルを参照してください。
+MIT Licenseです。詳細は[LICENSE](LICENSE)を参照してください。

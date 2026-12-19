@@ -1,529 +1,362 @@
 # DT-CWPT
 
-Dual-Tree Complex Wavelet Packet Transform library for JUCE 8.x
+Dual-Tree Complex Wavelet Packet Transform library for JUCE 8
 
 English | [日本語](README.md)
 
----
-
 ## Overview
 
-This library implements the Dual-Tree Complex Wavelet Packet Transform (Bayram & Selesnick, 2008) as a JUCE module. It performs subband decomposition of audio signals via dual-tree complex wavelet filter banks with configurable tree topology, and reconstructs the output with perfect reconstruction. A callback interface allows user-defined processing on the complex subbands between analysis and synthesis.
+This library is a C++20 JUCE module implementing the Dual-Tree Complex Wavelet Packet Transform (DT-CWPT) of Bayram & Selesnick (2008). It decomposes an audio signal into complex subbands along any valid binary tree topology, processes those subbands through a user callback, and reconstructs the output signal with perfect reconstruction.
 
-In modern music production, cross-synthesis effects such as vocoders and cepstrum morphing and effects that directly manipulate audio in the frequency domain using the STFT are widely used in sound design. However, due to the time-frequency uncertainty principle inherent to the STFT, it is impossible to simultaneously achieve high frequency resolution at low frequencies and high temporal resolution at high frequencies. This forces a trade-off between transient accuracy and frequency resolution.
-To overcome this limitation, I implemented the complex wavelet packet transform, one of multi-resolution analysis methods. CWPT enables frequency domain processing that maintains high frequency resolution in the low-frequency range and high time resolution in the high-frequency range.
-Furthermore, in CWPT, the time-varying amplitude represents the amplitude envelope of a specific frequency band, while the time-varying phase captures its frequency information. This makes it highly suitable for cross-synthesis applications—such as applying the envelope or timbre of one sound to another—enabling the synthesis of two sounds with significantly higher accuracy.
+The Short-Time Fourier Transform (STFT), widely used in real-time audio effects, uses a fixed window length across all frequencies, so high frequency resolution at low frequencies and high time resolution at high frequencies cannot be achieved simultaneously; frame buffering also introduces window-length-dependent latency. The Constant-Q Transform (CQT) achieves finer low-frequency resolution and finer high-frequency time resolution via a logarithmic (constant-Q) frequency grid, but its band layout is fixed to a logarithmic scale. Moreover, the classical CQT is not invertible, and invertible real-time formulations (such as nonstationary Gabor frames with slicing) add design complexity and require managing delay-vs-resolution trade-offs and blocking artifacts under coefficient modification.
 
----
+DT-CWPT uses two parallel filter banks (real and imaginary trees) forming an approximate Hilbert pair, yielding nearly shift-invariant magnitude and separated phase. Because each two-channel stage uses perfect-reconstruction filter banks, perfect reconstruction holds for any valid binary tree topology.
 
-## Requirements
+| Method | Time-Frequency Tiling | Band Layout Flexibility | Real-Time Perfect Reconstruction and Properties |
+|---|---|---|---|
+| STFT | Uniform across all frequencies (fixed window) | Fixed linear spacing | Perfect reconstruction via overlap-add (COLA condition), with window-length latency and time-frequency trade-off |
+| CQT | High frequency resolution at low frequencies, high time resolution at high frequencies | Fixed logarithmic scale (constant-Q) | Classical CQT is non-invertible; invertible real-time designs require nonstationary Gabor frames or slicing |
+| DT-CWPT | Multiresolution according to node depth | Arbitrary valid binary tree topology | Perfect reconstruction via filter banks; approximate Hilbert pair separates magnitude and phase |
 
-- JUCE: tested with 8.0.12 (may work with 6.x or later, but not guaranteed)
-- C++: C++20 or later (tested with C++20)
+With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well suited to real-time cross-synthesis (such as vocoders and spectral morphing) and spectral gating. You can combine the magnitude of one signal with the phase of another, or shape low frequencies finely while preserving high-frequency transients.
 
----
+## Features and Requirements
 
-## Features
+#### Key Features
 
-- Configurable tree topology: full packet, wavelet tree, or arbitrary mixed-depth binary trees
-- Perfect reconstruction for any valid topology
-- Pluggable subband processing via the `BandProcessor` interface (per-band or cross-band)
-- Re/Im to Magnitude/Phase conversion with in-place support
-- Sidechain input for parallel analysis
-- Sample-accurate stateful filtering with automatic inter-band delay compensation
+- Arbitrary valid binary tree topologies up to depth 12 (up to 4096 leaf bands for a full packet), including full packet, wavelet tree, and mixed-depth trees
+- Perfect reconstruction for any valid topology with automatic inter-band delay compensation before band processing
+- Streaming execution independent of host buffer size (work per call scales proportionally with block length; blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
+- Per-band and cross-band processing via `BandProcessor` and `makeLambdaProcessor()`
+- In-place Re/Im to Magnitude/Phase conversion utilities that avoid temporary allocations on the audio thread
+- Parallel sidechain analysis synchronized with the main input
+- Up-front topology validation and strong exception safety in `prepareToPlay()` (validation or allocation failures preserve the previous prepared state)
 
----
+#### Requirements
 
-## Project Structure
+- JUCE: tested against 8.0.12 (module dependencies: `juce_core` and `juce_audio_basics`)
+- C++ standard: C++20 or later (`minimumCppStandard: 20` in `dtcwpt.h`)
+- CMake: 3.22 or later (for building unit tests)
+- Supported channel counts: 1 (mono) or 2 (stereo)
+- Audio buffer type: `juce::AudioBuffer<double>`
 
+#### Project Structure
+
+```text
+dtcwpt/                              <- JUCE module root
+├── dtcwpt.h                         <- Master header and JUCE module declaration
+├── dtcwpt.cpp                       <- Unity-build compilation unit
+├── dtcwpt_processor.h/.ipp          <- Main engine (DTCWPTProcessor)
+├── dtcwpt_analysis_node.h/.ipp      <- Analysis filter-bank node
+├── dtcwpt_analysis_node_factory.h/.ipp <- Node-ID-specific analysis node factory
+├── dtcwpt_analysis_scheduler.h/.ipp <- Streaming analysis scheduler
+├── dtcwpt_synthesis_node.h/.ipp     <- Synthesis filter-bank node
+├── dtcwpt_stateful_filter.h/.ipp    <- Stateful FIR filter
+├── dtcwpt_delay_buffer.h/.ipp       <- Inter-band delay compensation buffer
+├── dtcwpt_topology_limits.h         <- Maximum depth constant (kSupportedMaxDepth = 12)
+├── dtcwpt_topology_planner.h/.ipp   <- Binary tree topology and processing order builder
+├── dtcwpt_frequency_mapping.h/.ipp  <- Gray-code frequency mapping API
+├── dtcwpt_band_processor.h/.ipp     <- BandProcessor interface and lambda adapter
+├── dtcwpt_complex_utils.h/.ipp      <- Re/Im and Magnitude/Phase conversions
+├── dtcwpt_filter_structs.h          <- Filter coefficient structures
+└── dtcwpt_filter_coeffs.h           <- CDF 9/7 and Kingsbury Q-shift coefficients
+tests/                               <- Unit tests (optional)
 ```
-dtcwpt/                  <- JUCE module root
-├── dtcwpt.h             <- Master header + module declaration
-├── dtcwpt.cpp           <- Unity build file
-├── dtcwpt_processor.h/.ipp
-├── dtcwpt_analysis_node.h/.ipp
-├── dtcwpt_synthesis_node.h/.ipp
-├── dtcwpt_stateful_filter.h/.ipp
-├── dtcwpt_delay_buffer.h/.ipp
-├── dtcwpt_topology_planner.h/.ipp
-├── dtcwpt_frequency_mapping.h/.ipp
-├── dtcwpt_band_processor.h/.ipp
-├── dtcwpt_complex_utils.h/.ipp
-├── dtcwpt_filter_structs.h
-└── dtcwpt_filter_coeffs.h
-tests/                   <- Unit tests (optional)
+
+## Integration
+
+#### CMake
+
+Enable C++20 in `CMakeLists.txt`, register `dtcwpt/` as a JUCE module, and link it to your target.
+
+```cmake
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+juce_add_module("path/to/dtcwpt")
+target_link_libraries(MyTarget PRIVATE dtcwpt)
 ```
 
----
+#### Projucer
 
-## Basic Usage
+Drag the `dtcwpt/` folder into the Modules section of your Projucer project and set the project's C++ Language Standard to C++20 or later.
 
-### Minimal (Passthrough)
+#### Including the Header
+
+Include the master header in your source files. `dtcwpt.h` pulls in all public API headers.
+
+```cpp
+#include <dtcwpt/dtcwpt.h>
+```
+
+## Quick Start
+
+#### Minimal Pass-Through
+
+Without a registered `BandProcessor`, `DTCWPTProcessor` operates as a perfect-reconstruction pass-through from analysis to synthesis.
 
 ```cpp
 #include <dtcwpt/dtcwpt.h>
 
-// Create processor
 dtcwpt::DTCWPTProcessor processor;
 
-// Configure topology
 dtcwpt::TopologyConfig config;
 config.destinations = {"LLL", "LLH", "LHL", "LHH", "HLL", "HLH", "HHL", "HHH"};
-config.maxDepth = 12; // Optional: defaults to the supported limit
+config.maxDepth = 12; // defaults to 12
 
-// Initialize
 processor.prepareToPlay(sampleRate, maxBlockSize, config, numChannels);
 
-// Get latency for host compensation
+// Latency in samples to report to the host for delay compensation
 int latency = processor.getLatency();
 
-// Process audio block (analysis -> synthesis passthrough)
-processor.processBlock(audioBuffer);
+// Process audio block in place
+processor.processBlock(doubleBuffer);
 ```
 
-### With Band Processing
+#### Subband Processing with a Lambda and Polar Conversion
 
-```cpp
-// Register a per-band processor (e.g., attenuate high-frequency bands)
-processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
-    [](int bandIndex, double* re, double* im, size_t numSamples) {
-        if (bandIndex >= 4) {
-            for (size_t i = 0; i < numSamples; ++i) {
-                re[i] *= 0.5;
-                im[i] *= 0.5;
-            }
-        }
-    }
-));
-
-// processBlock() now applies the band processor between analysis and synthesis
-processor.processBlock(audioBuffer);
-```
-
-### With Magnitude/Phase Processing
+For simple per-band processing, use `makeLambdaProcessor()`. Both `complexToMagPhase()` and `magPhaseToComplex()` support in-place operation (passing the same pointers for input and output), avoiding temporary allocations on the audio thread.
 
 ```cpp
 processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
-    [](int bandIndex, double* re, double* im, size_t n) {
-        // Convert to magnitude/phase (in-place: re becomes mag, im becomes phase)
+    [](int /*bandIndex*/, double* re, double* im, size_t n) {
+        // In-place conversion: re becomes magnitude, im becomes phase
         dtcwpt::complexToMagPhase(re, im, re, im, n);
 
-        // Modify magnitude (e.g., spectral gating)
         for (size_t i = 0; i < n; ++i) {
-            if (re[i] < 0.01) re[i] = 0.0;  // re[i] is magnitude here
+            if (re[i] < 0.01) {
+                re[i] = 0.0;
+            }
         }
 
-        // Convert back to Re/Im (in-place: mag becomes re, phase becomes im)
+        // In-place inverse conversion: magnitude -> re, phase -> im
         dtcwpt::magPhaseToComplex(re, im, re, im, n);
     }
 ));
 ```
 
----
+#### Converting Between float and double in a JUCE Plugin
 
-## Integration
-
-### Option 1: Projucer
-
-Drag the `dtcwpt/` folder into your Projucer project's "Modules" section. The module will be automatically configured.
-
-### Option 2: CMake
-
-Add the library as a JUCE module in your `CMakeLists.txt`:
-
-```cmake
-# Register the dtcwpt module
-juce_add_module("path/to/dtcwpt")
-
-# Link your target against it
-target_link_libraries(MyTarget PRIVATE dtcwpt)
-```
-
-### Include Header
+This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, convert through a `juce::AudioBuffer<double>` pre-allocated in `prepareToPlay()`.
 
 ```cpp
-#include <dtcwpt/dtcwpt.h>
+// Pre-allocate in prepareToPlay():
+// doubleBuffer.setSize(numChannels, maxBlockSize);
+
+const int numChannels = floatBuffer.getNumChannels();
+const int numSamples = floatBuffer.getNumSamples();
+
+for (int ch = 0; ch < numChannels; ++ch) {
+    const float* src = floatBuffer.getReadPointer(ch);
+    double* dst = doubleBuffer.getWritePointer(ch);
+    for (int i = 0; i < numSamples; ++i) {
+        dst[i] = static_cast<double>(src[i]);
+    }
+}
+
+juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
+                                    numChannels, numSamples);
+processor.processBlock(blockView);
+
+for (int ch = 0; ch < numChannels; ++ch) {
+    const double* src = doubleBuffer.getReadPointer(ch);
+    float* dst = floatBuffer.getWritePointer(ch);
+    for (int i = 0; i < numSamples; ++i) {
+        dst[i] = static_cast<float>(src[i]);
+    }
+}
 ```
 
----
+## Topology and Frequency Mapping
 
-## Tests
+#### Valid Topology Rules and Validation
 
-The `tests/` directory contains unit tests.
+Specify the leaf nodes of a binary wavelet packet tree in `TopologyConfig::destinations` using path strings of `'L'` (low-pass) and `'H'` (high-pass). Each string's length is the node's depth; the maximum allowed depth is controlled by `TopologyConfig::maxDepth` (default `12`, valid range `1` to `12`, up to 4096 bands for a full packet).
 
-### Building Tests
+A valid topology must be the complete leaf set of a full binary tree where every internal node has both an `L` child and an `H` child and leaf nodes have no children. `prepareToPlay()` validates the topology before building internal state and throws `std::invalid_argument` while preserving the existing prepared state if any of the following hold:
 
-Prerequisites: JUCE must be available in your environment.
+1. `destinations` is empty
+2. Any path is empty or contains characters other than `'L'` and `'H'`
+3. Duplicate paths exist
+4. One path is an ancestor (prefix) of another path
+5. Any internal node is missing either its `L` or `H` child
+6. `maxDepth` is outside `1` to `12`, or the deepest path exceeds `maxDepth`
 
-Build commands:
-```bash
-cmake -B build -S tests
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+Valid topology examples:
+
+```text
+Depth-2 full packet:  {"LL", "LH", "HL", "HH"}
+Mixed-depth tree:     {"L", "HL", "HH"}
+Depth-3 wavelet tree: {"LLL", "LLH", "LH", "H"}
 ```
 
-The build system will automatically locate JUCE in the following order:
-1. System-installed JUCE (via CMake's `find_package`)
-2. Local `../JUCE` directory (e.g., git submodule)
-3. Download automatically via CMake FetchContent (if neither above is found)
+Invalid topology examples:
 
----
+```text
+Missing sibling:   {"L", "HL"}               // H is missing HH
+Ancestor overlap:  {"L", "LL", "LH", "H"}    // L is both a leaf and an internal node
+Incomplete leaves: {"LL", "H"}               // L is missing LH
+```
 
-## Important Constraints
+#### Path Strings and Node Indices
 
-### Depth Limitation
+The internal topology planner identifies nodes with 1-based binary tree indices (root = `1`, `L` child = `2 * i`, `H` child = `2 * i + 1`).
 
-- Maximum supported tree depth: 12 (maximum 4096 leaf bands at full depth)
-- `TopologyConfig::maxDepth` defaults to that supported limit
-- `prepareToPlay()` rejects configurations where the deepest destination path (`actualDepth`) exceeds `maxDepth`
-
-### Topology (Destinations) Rules
-
-`README.md` is the normative specification for valid `TopologyConfig::destinations` inputs.
-`TopologyConfig::destinations` defines the leaf nodes of a binary wavelet packet tree.
-Each destination is a path string of `'L'` (low-pass) and `'H'` (high-pass) characters, where the string length equals the node depth.
-
-The destinations must form the complete leaf set of a valid binary tree where every node has either 0 or 2 children.
-`prepareToPlay()` computes `actualDepth` as the deepest destination path length and requires `actualDepth <= maxDepth`.
-
-In other words:
-
-- If a node is split (has children), both its L-child and H-child must exist in the tree
-- Leaf nodes (destinations) have no children
-- Destination lists must be non-empty
-- Every destination path must be non-empty and contain only `L` or `H`
-- Destination paths must be unique
-- No destination may be an ancestor of another destination
-- No path may be longer than `maxDepth` characters at prepare time
-
-#### Path String Encoding
-
-| Path | Meaning | Depth | Node Index |
-|------|---------|-------|------------|
+| Path | Traversal | Depth | Node Index |
+|---|---|---|---|
 | `"L"` | Root -> Low | 1 | 2 |
 | `"H"` | Root -> High | 1 | 3 |
 | `"LL"` | Root -> Low -> Low | 2 | 4 |
 | `"LH"` | Root -> Low -> High | 2 | 5 |
 | `"HLL"` | Root -> High -> Low -> Low | 3 | 12 |
 
-#### Path Strings and Frequency (Gray-code Order)
+#### Path Strings and Frequency Order (Gray-Code Order)
 
-**Path strings are NOT in natural binary frequency order.** After a high-pass filter and 2:1 decimation the sub-band spectrum is mirrored, so below an H step the roles of L and H are swapped. The band covered by a whole subtree is as expected (e.g. everything under `H` is the upper half), but the order of the leaves inside a subtree follows the Gray code.
+Lexicographical order of path strings does not match frequency order. Because 2:1 decimation after a high-pass filter inverts the subband spectrum, passing through `H` swaps the lower and upper halves of all descendant branches. Walking from the root with an inversion flag starting off, `L` selects the lower half and `H` the upper half when not inverted, whereas `L` selects the upper half and `H` the lower half when inverted; each `H` toggles the flag.
 
-Rule: walk the path from the root. While the "mirrored" flag is off, L = lower half and H = upper half; while it is on, L = upper half and H = lower half. Every H toggles the flag. The rule is the same for the Re and Im trees and at every level.
+For a depth-3 full packet at 48 kHz (3 kHz per band), the bands ordered from lowest to highest frequency are:
 
-For a depth-3 full packet at 48 kHz (3 kHz per band), from lowest to highest frequency:
-
-| Band | 0-3k | 3-6k | 6-9k | 9-12k | 12-15k | 15-18k | 18-21k | 21-24k |
-|------|------|------|------|-------|--------|--------|--------|--------|
+| Frequency Band | 0-3 kHz | 3-6 kHz | 6-9 kHz | 9-12 kHz | 12-15 kHz | 15-18 kHz | 18-21 kHz | 21-24 kHz |
+|---|---|---|---|---|---|---|---|---|
 | Path | `LLL` | `LLH` | `LHH` | `LHL` | `HHL` | `HHH` | `HLH` | `HLL` |
 
-The highest band is `HLL`, not `HHH`. Do not derive frequencies from path strings, and do not assume "the H-only path is the highest band"; use the following API instead (`#include <dtcwpt/dtcwpt.h>`).
+The highest band is `HLL`, not `HHH`. Instead of computing frequencies manually from path strings, use the frequency mapping API:
 
 ```cpp
-// Normalized frequency range (0 = DC, 1 = Nyquist)
-dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL");  // {0.875, 1.0}
-auto r2 = dtcwpt::getNormalizedFrequencyRange(12);                                // node ID overload
+// Normalized frequency range (0.0 = DC, 1.0 = Nyquist)
+dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL"); // {0.875, 1.0}
+auto rById = dtcwpt::getNormalizedFrequencyRange(12);                            // node-ID overload
 
-// Frequency-order index among the bands of the same depth (0 = lowest)
-std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL");                        // 7
+// Frequency-order index within the same depth (0 = lowest band)
+std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL"); // 7
 
-// Sort destinations by frequency
-dtcwpt::sortPathsByFrequency(destinations, /*descending=*/true);
+// Sort paths by frequency (pass true as second argument for descending order)
+dtcwpt::sortPathsByFrequency(config.destinations, /*descending=*/false);
 
-// After prepareToPlay(): frequency range of every destination (in band-index order)
-std::vector<dtcwpt::NormalizedFrequencyRange> ranges = processor.getDestinationFrequencyRanges();
+// After prepareToPlay(): normalized frequency range per destination in band-index order
+auto ranges = processor.getDestinationFrequencyRanges();
 ```
 
-#### Valid Topology Examples
+## Subband Processing and Sidechain
 
-Example 1: Full packet at depth 2 -- All leaves at the same depth.
+#### Processing Pipeline
 
-```
-         (root)
-        /      \
-       L        H           depth 1
-      / \      / \
-    LL   LH  HL   HH       depth 2 (all leaves)
+`DTCWPTProcessor` processes audio through four fixed stages. Placing delay compensation before band processing aligns all subbands in time and phase across different depths before cross-band operations run.
 
-destinations = {"LL", "LH", "HL", "HH"}    Valid
-```
-
-Every internal node (root, L, H) has exactly 2 children. All 4 leaves are listed.
-
-Example 2: Mixed-depth tree -- Leaves at different depths.
-
-```
-         (root)
-        /      \
-       L        H           "L" is a leaf (depth 1)
-               / \
-             HL   HH        "HL","HH" are leaves (depth 2)
-
-destinations = {"L", "HL", "HH"}    Valid
-```
-
-`L` is a leaf (no children). `H` is an internal node with both children `HL` and `HH`.
-
-Example 3: Wavelet tree at depth 3 -- Only the L-branch is fully decomposed.
-
-```
-              (root)
-             /      \
-            L        H         "H" is a leaf (depth 1)
-           / \
-         LL   LH               "LH" is a leaf (depth 2)
-        / \
-      LLL  LLH                 "LLL","LLH" are leaves (depth 3)
-
-destinations = {"LLL", "LLH", "LH", "H"}    Valid
-```
-
-#### Invalid Topology Examples
-
-Invalid 1: Missing sibling -- Node H is split, but only HL exists (HH is missing).
-
-```
-         (root)
-        /      \
-       L        H
-               /
-             HL        <-- Where is HH?
-
-destinations = {"L", "HL"}    INVALID -- H has only 1 child
-```
-
-Invalid 2: Overlapping paths -- `"L"` is listed as a leaf, but `"LL"` implies `L` is an internal node.
-
-```
-destinations = {"L", "LL", "LH", "H"}    INVALID -- L cannot be both a leaf and a parent
-```
-
-Invalid 3: Incomplete leaves -- Internal node L has children LL and LH, but only LL is listed.
-
-```
-destinations = {"LL", "H"}    INVALID -- LH is missing (L must have both children)
-```
-
-`prepareToPlay()` rejects empty destination lists, empty paths, invalid characters, duplicates, ancestor overlap, incomplete binary tree shapes, `maxDepth` values outside `1..12`, and any topology whose deepest destination path exceeds the configured `maxDepth`. Malformed tree shapes are rejected before topology planning and processor state construction, so invalid README-defined topologies do not proceed into undefined behavior.
-
-### Double Precision
-
-This library uses `juce::AudioBuffer<double>` throughout. JUCE's standard plugin API uses `float` buffers. You must convert between `float` and `double` in your plugin's `processBlock()`:
-
-```cpp
-// float -> double (before processing)
-for (int ch = 0; ch < numChannels; ++ch) {
-    const float* src = floatBuffer.getReadPointer(ch);
-    double* dst = doubleBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i)
-        dst[i] = static_cast<double>(src[i]);
-}
-
-processor.processBlock(doubleBuffer);
-
-// double -> float (after processing)
-for (int ch = 0; ch < numChannels; ++ch) {
-    const double* src = doubleBuffer.getReadPointer(ch);
-    float* dst = floatBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i)
-        dst[i] = static_cast<float>(src[i]);
-}
-```
-
-Pre-allocate the `doubleBuffer` in `prepareToPlay()` to avoid heap allocations on the audio thread.
-
----
-
-## Band Processing
-
-### Pipeline Overview
-
-The DT-CWPT processor follows a fixed 4-stage pipeline:
-
-```
+```text
 Input -> [Analysis] -> [Delay Compensation] -> [Band Processing] -> [Synthesis] -> Output
 ```
 
-| Stage               | Description                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------- |
-| Analysis            | Decomposes input through dual-tree filter banks into sub-bands at each destination |
-| Delay Compensation  | Aligns sub-band phases before cross-band processing (automatic)                    |
-| Band Processing | User-defined processing on aligned sub-bands via `BandProcessor` (optional)        |
-| Synthesis       | Reconstructs the output signal from processed sub-bands via inverse transform      |
+1. Analysis: Decomposes the input into destination subbands through the dual-tree (Re/Im) filter banks.
+2. Delay Compensation: Automatically aligns every subband to the longest filter path delay.
+3. Band Processing: Invokes the registered `BandProcessor` (pass-through when none is set).
+4. Synthesis: Reconstructs the signal from the processed subbands and averages the Re and Im tree outputs.
 
-Without a registered `BandProcessor`, the pipeline acts as a passthrough (perfect reconstruction).
+#### Implementing BandProcessor
 
-### BandProcessor Interface
+Subclass `dtcwpt::BandProcessor` and transfer ownership via `setBandProcessor()`. For simple band-independent processing, override `processBand()` or use `makeLambdaProcessor()`. For cross-band, cross-channel, or sidechain processing, override `processAllBands()`.
 
-Implement the `BandProcessor` interface to process sub-bands between analysis and synthesis:
+- `prepare(sampleRate, maxSamplesPerBand, numBands, numChannels)`: Called during `DTCWPTProcessor::prepareToPlay()`, or immediately when `setBandProcessor()` is called on an already-prepared processor. Allocate working buffers here.
+- `processAllBands(BandData& data)`: Override for cross-band, cross-channel, or sidechain processing. The default implementation iterates over all channels and bands and calls `processBand()`.
+- `processBand(bandIndex, re, im, numSamples)`: Override for independent per-band processing (default is a no-op).
+- `reset()`: Clears internal state on playback restart or when `DTCWPTProcessor::reset()` is called.
 
-```cpp
-class BandProcessor {
-public:
-    virtual void prepare(double sampleRate, int maxSamplesPerBand,
-                         int numBands, int numChannels) = 0;
-    virtual void processAllBands(BandData& data);   // Override for cross-band algorithms
-    virtual void processBand(int bandIndex, double* re, double* im,
-                             size_t numSamples);     // Override for per-band processing
-    virtual void reset() = 0;
-};
-```
+Because `processAllBands()` and `processBand()` run on the audio thread, they must be real-time safe (no heap allocations, locks, or syscalls). Because the engine streams sample by sample, `numSamples` for each band varies with band depth and stream position and may be `0` on a given callback.
 
-- `prepare()` is called when `DTCWPTProcessor::prepareToPlay()` runs, or when `setBandProcessor()` is called after prepare.
-- `processAllBands()` default implementation iterates over all channels and bands, calling `processBand()` for each. Override this for cross-band or cross-channel algorithms (e.g., spectral morphing).
-- `processBand()` default implementation is a no-op (passthrough). Override for simple per-band processing.
-- `reset()` is called when playback restarts.
+#### Sidechain Input
 
-All methods are called on the audio thread and must be real-time safe (no allocations, no locks, no syscalls).
-
-Register a band processor with:
+You can analyze a sidechain buffer in parallel with the main block and access both signals per subband. Two calling patterns are supported:
 
 ```cpp
-processor.setBandProcessor(std::move(myBandProcessor));
-```
+// Option 1 (recommended): pass both buffers to 2-arg processBlock()
+// Supports chunking blocks larger than maxBlockSize synchronously
+processor.processBlock(mainBuffer, &sidechainBuffer);
 
-### Using makeLambdaProcessor
-
-For simple per-band processing, use the convenience factory instead of subclassing:
-
-```cpp
-// BandProcessorFunc = std::function<void(int bandIndex, double* re, double* im, size_t numSamples)>
-auto bp = dtcwpt::makeLambdaProcessor(
-    [](int bandIndex, double* re, double* im, size_t numSamples) {
-        // Your per-band processing here
-    }
-);
-processor.setBandProcessor(std::move(bp));
-```
-
-### Complex Utilities (Re/Im <-> Mag/Phase)
-
-The library provides utility functions for converting between rectangular (Re/Im) and polar (Magnitude/Phase) representations. These are useful for magnitude-based spectral processing within band processors.
-
-```cpp
-// Re/Im -> Magnitude/Phase
-//   mag[i] = sqrt(re[i]^2 + im[i]^2)
-//   phase[i] = atan2(im[i], re[i])
-dtcwpt::complexToMagPhase(re, im, mag, phase, n);
-
-// Magnitude/Phase -> Re/Im
-//   re[i] = mag[i] * cos(phase[i])
-//   im[i] = mag[i] * sin(phase[i])
-dtcwpt::magPhaseToComplex(mag, phase, re, im, n);
-```
-
-In-place operation is supported. You can pass the same pointers for input and output (e.g., `re == mag` and `im == phase`), which avoids the need for temporary buffers on the audio thread:
-
-```cpp
-// In-place: re becomes magnitude, im becomes phase
-dtcwpt::complexToMagPhase(re, im, re, im, n);
-// ... modify magnitude/phase ...
-// In-place: magnitude becomes re, phase becomes im
-dtcwpt::magPhaseToComplex(re, im, re, im, n);
-```
-
-### Sidechain Support
-
-Feed a sidechain signal for parallel CWPT analysis (e.g., for spectral morphing between two signals):
-
-```cpp
-// Must be called BEFORE processBlock() for the same block
+// Option 2: call processSidechain() immediately before processBlock() for the same block
+// Requires matching sample count and numSamples <= maxBlockSize
 processor.processSidechain(sidechainBuffer);
 processor.processBlock(mainBuffer);
 ```
 
-In your `BandProcessor::processAllBands()`, access sidechain data via `BandData`:
+With Option 2, if the sidechain sample count exceeds `maxBlockSize` or does not match the main block, sidechain processing silently falls back to disabled for that block without throwing. Sidechain channel count is automatically adjusted to match the main input (duplicating the last channel if fewer, truncating if more), and decimation phase is automatically realigned to the main stream after gaps without sidechain input.
+
+Inside `BandProcessor::processAllBands()`, check `BandData::hasSidechain` before reading `sidechainBands`:
 
 ```cpp
-void processAllBands(BandData& data) override {
-    if (data.hasSidechain) {
-        for (int ch = 0; ch < data.numChannels; ++ch) {
-            for (int b = 0; b < data.numBands; ++b) {
-                auto& main = data.bands[ch][b];
-                auto& sc   = data.sidechainBands[ch][b];
-                // Use sc.re, sc.im alongside main.re, main.im
-            }
+void processAllBands(dtcwpt::BandData& data) override {
+    if (!data.hasSidechain) {
+        return;
+    }
+
+    for (int ch = 0; ch < data.numChannels; ++ch) {
+        for (int b = 0; b < data.numBands; ++b) {
+            auto& main = data.bands[ch][b];
+            auto& sc = data.sidechainBands[ch][b];
+            // Process using main.re, main.im and sc.re, sc.im (length main.numSamples)
         }
     }
 }
 ```
 
-The sidechain channel count is automatically adjusted to match the main input (duplicating the last channel or truncating as needed).
-
----
-
 ## API Reference
 
-### DTCWPTProcessor
+All symbols are defined in `namespace dtcwpt`.
+
+#### DTCWPTProcessor
+
+Main processing engine (non-copyable and non-movable).
 
 ```cpp
 void prepareToPlay(double sampleRate, int maxBlockSize,
                    const TopologyConfig& config, int channelNum);
-```
-
-Initializes the processor with given parameters. Must be called before processing.
-
----
-
-```cpp
-void processBlock(juce::AudioBuffer<double>& buffer);
-```
-
-Processes an audio block. Accepts any buffer size. The engine is streaming: it analyses every input sample as it arrives and synthesises the output samples of the same time span. The work of a call is proportional to the block length and is spread evenly over host callbacks, independent of the host buffer size and of the topology depth. `BandProcessor::processAllBands()` is called at most once per call (only when subband samples became available); the number of samples per band depends on the band level and on the position in the stream and can be zero for some bands. Blocks longer than the `maxBlockSize` passed to `prepareToPlay()` are processed internally in chunks of at most `maxBlockSize` samples.
-
----
-
-```cpp
+void processBlock(juce::AudioBuffer<double>& buffer) noexcept;
+void processBlock(juce::AudioBuffer<double>& buffer,
+                  const juce::AudioBuffer<double>* sidechain) noexcept;
+void processSidechain(juce::AudioBuffer<double>& sidechainBuffer) noexcept;
 int getLatency() const;
-```
-
-Returns the processing latency in samples. Use this for host latency compensation. The value is the filter-path delay of the topology (the largest delay over all destinations) and does not depend on the host buffer size (`maxBlockSize`).
-
----
-
-```cpp
+int getTailLengthSamples() const;
 std::vector<NormalizedFrequencyRange> getDestinationFrequencyRanges() const;
-```
-
-Returns the normalized frequency range (0 = DC, 1 = Nyquist) covered by each destination, in band-index order (the order of `TopologyConfig::destinations` / `BandData`). Path strings are in Gray-code order (see "Path Strings and Frequency" above). Allocates; do not call from the audio thread.
-
----
-
-```cpp
+void reset();
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-Registers a band processor (takes ownership). If `prepareToPlay()` was already called, immediately calls `prepare()` on the processor. Must be called when audio is NOT running.
+- `prepareToPlay()`: Requires `sampleRate > 0`, `maxBlockSize > 0`, `channelNum` equal to `1` or `2`, and a valid `config`. Throws `std::invalid_argument` on validation failure without modifying internal state.
+- `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks.
+- `processSidechain()`: Registers sidechain audio for the immediately following `processBlock(buffer)` call. Sample count must match the main block and not exceed `maxBlockSize`.
+- `getLatency()`: Returns the maximum filter-path delay of the topology in samples, independent of host `maxBlockSize`.
+- `getTailLengthSamples()`: Returns the filter-bank tail length in samples.
+- `getDestinationFrequencyRanges()`: Returns normalized frequency ranges in `TopologyConfig::destinations` order. Allocates memory; do not call on the audio thread.
+- `reset()`: Zero-initializes all streaming state without allocating and calls `BandProcessor::reset()` if registered. Do not call concurrently with audio processing.
+- `setBandProcessor()`: Takes ownership of a `BandProcessor`. If already prepared, immediately calls `reset()` and `prepare()`. Call while audio processing is stopped.
 
----
-
-```cpp
-void processSidechain(juce::AudioBuffer<double>& sidechainBuffer);
-```
-
-Feeds sidechain audio for parallel CWPT analysis. Must be called with the same sample count as the main `processBlock()` call, and must be called before `processBlock()` for the same block. The sample count must not exceed the `maxBlockSize` passed to `prepareToPlay()`; a longer sidechain block is ignored.
-
----
-
-### TopologyConfig
+#### Configuration and Callback Types
 
 ```cpp
 struct TopologyConfig {
-    std::vector<std::string> destinations;  // Path strings (e.g., "LLL", "LH")
-    int maxDepth = 12;                      // Supported maximum tree depth by default (1-12)
+    std::vector<std::string> destinations;
+    int maxDepth = topology_limits::kSupportedMaxDepth; // 12
 };
-```
 
-Defines the wavelet packet tree structure. `maxDepth` defaults to the supported limit, and `prepareToPlay()` requires `actualDepth <= maxDepth`. See [Topology (Destinations) Rules](#topology-destinations-rules) for validity constraints.
+struct ChannelBandView {
+    double* re;
+    double* im;
+    size_t numSamples;
+};
 
----
+struct BandData {
+    std::vector<std::vector<ChannelBandView>> bands;          // bands[ch][bandIndex]
+    std::vector<std::vector<ChannelBandView>> sidechainBands; // valid when hasSidechain == true
+    std::uint64_t inputStartSample = 0;                       // start input sample index for this callback
+    std::size_t numInputSamples = 0;                          // number of input samples represented
+    int numChannels = 0;
+    int numBands = 0;
+    bool hasSidechain = false;
+    const std::vector<int>* destinationIds = nullptr;         // node IDs in band order
+};
 
-### BandProcessor
-
-```cpp
 class BandProcessor {
 public:
+    virtual ~BandProcessor() = default;
     virtual void prepare(double sampleRate, int maxSamplesPerBand,
                          int numBands, int numChannels) = 0;
     virtual void processAllBands(BandData& data);
@@ -531,107 +364,83 @@ public:
                              size_t numSamples);
     virtual void reset() = 0;
 };
-```
 
-Abstract interface for user-defined subband processing. See [Band Processing](#band-processing) for usage details.
-
-`maxSamplesPerBand` in `prepare()` is the upper limit on the number of samples passed for one band in a single `processAllBands()` call (`ceil(maxBlockSize / 2^minDestinationLevel)`). `numSamples` varies from call to call and can be 0.
-
----
-
-### BandData
-
-```cpp
-struct BandData {
-    std::vector<std::vector<ChannelBandView>> bands;          // bands[ch][bandIndex]
-    std::vector<std::vector<ChannelBandView>> sidechainBands; // sidechain (empty if inactive)
-    int numChannels;
-    int numBands;
-    bool hasSidechain;
-    const std::vector<int>* destinationIds;  // Node IDs in band order
-};
-```
-
-All-bands, all-channels data container passed to `processAllBands()`. Band indices correspond to `TopologyConfig::destinations` order. Uses zero-copy pointers into the processor's internal buffers.
-
----
-
-### ChannelBandView
-
-```cpp
-struct ChannelBandView {
-    double* re;           // Pointer to real part of subband data (mutable)
-    double* im;           // Pointer to imaginary part of subband data (mutable)
-    size_t numSamples;    // Number of subband samples in this band
-};
-```
-
-Per-band data view for a single channel. Provides mutable access to the subband's Re/Im data.
-
----
-
-### makeLambdaProcessor
-
-```cpp
-using BandProcessorFunc = std::function<void(int bandIndex, double* re,
-                                             double* im, size_t numSamples)>;
-
+using BandProcessorFunc =
+    std::function<void(int bandIndex, double* re, double* im, size_t numSamples)>;
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-Convenience factory that creates a `BandProcessor` from a lambda or function object. The returned processor delegates `processBand()` to the provided function; `prepare()` and `reset()` are no-ops.
+In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDestinationLevel)`). Pointers inside `BandData` are zero-copy views into the processor's internal buffers.
 
----
-
-### Complex Utilities
+#### Complex Conversion and Frequency Mapping Utilities
 
 ```cpp
 void complexToMagPhase(const double* re, const double* im,
                        double* mag, double* phase, size_t n);
-
 void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n);
+
+struct NormalizedFrequencyRange {
+    double lo = 0.0; // lower edge (0.0 = DC)
+    double hi = 1.0; // upper edge (1.0 = Nyquist)
+};
+
+NormalizedFrequencyRange getNormalizedFrequencyRange(const std::string& path) noexcept;
+NormalizedFrequencyRange getNormalizedFrequencyRange(int nodeId) noexcept;
+std::uint64_t getFrequencyOrderIndex(const std::string& path) noexcept;
+std::uint64_t getFrequencyOrderIndex(int nodeId) noexcept;
+void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = false);
 ```
 
-Convert between rectangular (Re/Im) and polar (Magnitude/Phase) representations. In-place operation is supported (`re == mag` and `im == phase` is valid).
+`complexToMagPhase()` and `magPhaseToComplex()` support in-place calls (`re == mag`, `im == phase`). All frequency mapping functions except `sortPathsByFrequency()` are `noexcept` and allocation-free.
 
----
+## Testing
 
-## Technical Details
+A CMake-based unit test suite is provided in `tests/`. Build and run it with:
 
-### Background
+```bash
+cmake -B build -S tests
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
 
-The standard Discrete Wavelet Transform (DWT) decomposes a signal through iterated 2-channel filter banks (low-pass/high-pass analysis, downsampling by 2, and corresponding synthesis). The DWT applies this only to the low-pass branch, yielding logarithmic frequency tiling. However, the decimated DWT is shift-variant: small time shifts in the input produce large changes in coefficients.
+`tests/CMakeLists.txt` locates JUCE in the following priority order:
 
-The Dual-Tree Complex Wavelet Transform (DT-CWT) [1] mitigates this by running two parallel filter banks whose wavelets form an approximate Hilbert pair. The resulting complex coefficients have near shift-invariant magnitude and cleanly separated phase. The wavelet packet extension (DT-CWPT) [2] generalises the tree structure so that both the low-pass and high-pass branches can be further decomposed, allowing arbitrary frequency tilings beyond the fixed logarithmic layout of the DT-CWT.
+1. System-installed JUCE via CMake `find_package(JUCE)`
+2. Local `JUCE` directory at the repository root (referenced as `../JUCE` from `tests/CMakeLists.txt`, e.g., a git submodule)
+3. Automatic download of JUCE 8.0.12 via CMake `FetchContent` if neither is found
 
-### Filter coefficients
+## Technical Details and References
 
-This implementation uses two sets of filters:
+#### Theoretical Background
 
-| Level | Filters | Taps (lo / hi) |
-|-------|---------|-----------------|
-| 1 | CDF 9/7 biorthogonal | 10 / 8 |
-| >= 2 | Kingsbury Q-shift | 14 / 14 |
+The standard Discrete Wavelet Transform (DWT) recursively splits only the low-pass branch to create a logarithmic frequency tiling, but 2:1 decimation makes it shift-variant: small time shifts in the input cause large changes in the coefficients.
 
-The half-sample delay between the two trees' filter sets produces the approximate 90-degree phase shift required for the Hilbert pair relationship.
+The Dual-Tree Complex Wavelet Transform (DT-CWT) [1] mitigates shift variance by running two parallel filter banks that form an approximate Hilbert pair, yielding nearly shift-invariant magnitudes and separated phase. The Dual-Tree Complex Wavelet Packet Transform (DT-CWPT) [2] generalizes this structure by also recursively splitting high-pass branches, enabling arbitrary frequency tilings beyond a fixed logarithmic layout.
 
-### Perfect reconstruction
+#### Filter Coefficients
 
-Perfect reconstruction holds for any valid binary tree topology (every internal node has exactly two children). The PR filter bank conditions are:
+The implementation selects filter sets based on tree level and node position. At Level 1, the imaginary tree has a 1-sample delay; at Level >= 2 on L-branches, a half-sample delay difference between the real and imaginary trees produces the approximate 90-degree phase shift required for the Hilbert pair.
+
+| Target Node | Filter Set | Analysis Taps (h0 / h1) | Synthesis Taps (g0 / g1) |
+|---|---|---|---|
+| Level 1 (root, nodeId = 1) | CDF 9/7 biorthogonal (`CDF_RE` / `CDF_IM`) | 10 / 8 | 8 / 10 |
+| Level >= 2 even nodes (L-branch) | Kingsbury Q-shift (`QSHIFT14_RE` / `QSHIFT14_IM`) | 14 / 14 | 14 / 14 |
+| Level >= 2 odd nodes (H-branch packet) | `PACKET` (identical coefficients to `QSHIFT14_RE`) | 14 / 14 | 14 / 14 |
+
+#### Perfect Reconstruction Conditions
+
+For any valid binary tree topology, each two-channel filter bank satisfies the perfect reconstruction conditions:
 
 $$H_0(z)G_0(z) + H_1(z)G_1(z) = 2z^{-l}$$
 
 $$H_0(-z)G_0(z) + H_1(-z)G_1(z) = 0$$
 
-### References
+#### References
 
-1. Selesnick, I. W., Baraniuk, R. G., & Kingsbury, N. G. (2005). The dual-tree complex wavelet transform. *IEEE Signal Processing Magazine*, 22(6), 123-151. https://doi.org/10.1109/MSP.2005.1550194
+1. Selesnick, I. W., Baraniuk, R. G., & Kingsbury, N. G. (2005). The dual-tree complex wavelet transform. IEEE Signal Processing Magazine, 22(6), 123-151. https://doi.org/10.1109/MSP.2005.1550194
+2. Bayram, I., & Selesnick, I. W. (2008). On the dual-tree complex wavelet packet and M-band transforms. IEEE Transactions on Signal Processing, 56(6), 2298-2310. https://doi.org/10.1109/TSP.2007.916129
 
-2. Bayram, I., & Selesnick, I. W. (2008). On the dual-tree complex wavelet packet and M-band transforms. *IEEE Transactions on Signal Processing*, 56(6), 2298-2310. https://doi.org/10.1109/TSP.2007.916129
+#### License
 
----
-
-## License
-
-MIT License - see [LICENSE](LICENSE) file for details.
+MIT License. See [LICENSE](LICENSE) for details.
