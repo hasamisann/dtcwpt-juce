@@ -12,8 +12,6 @@ struct AnalysisChildOutputs {
 
 class AnalysisNode {
 public:
-    AnalysisNode() = default;
-
     explicit AnalysisNode(const filters::FilterCoefficients& coefs);
 
     bool processArrival(double sampleValue, AnalysisChildOutputs& outputs) noexcept;

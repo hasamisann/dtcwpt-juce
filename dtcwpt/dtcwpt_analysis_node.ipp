@@ -3,8 +3,8 @@
 namespace dtcwpt {
 
 AnalysisNode::AnalysisNode(const filters::FilterCoefficients& coefs)
-    : filterLow_(coefs.h0, coefs.d0)
-    , filterHigh_(coefs.h1, coefs.d1) {
+    : filterLow_(coefs.h0)
+    , filterHigh_(coefs.h1) {
 }
 
 bool AnalysisNode::processArrival(double sampleValue, AnalysisChildOutputs& outputs) noexcept {

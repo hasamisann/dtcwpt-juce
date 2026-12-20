@@ -138,32 +138,36 @@ processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
 
 #### Converting Between float and double in a JUCE Plugin
 
-This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, convert through a `juce::AudioBuffer<double>` pre-allocated in `prepareToPlay()`.
+This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, pre-allocate a `juce::AudioBuffer<double>` in `prepareToPlay()` for `preparedChannels` and `maxBlockSize`, and chunk the conversion in slices of at most `maxBlockSize` so oversized host blocks stay within bounds (note that JUCE's external-pointer `AudioBuffer` view allocates on the heap for 32 or more channels; for high channel counts, pass a pre-allocated buffer directly or separate per-channel views).
 
 ```cpp
 // Pre-allocate in prepareToPlay():
-// doubleBuffer.setSize(numChannels, maxBlockSize);
+// doubleBuffer.setSize(preparedChannels, maxBlockSize);
 
-const int numChannels = floatBuffer.getNumChannels();
-const int numSamples = floatBuffer.getNumSamples();
+const int numChannels = std::min(floatBuffer.getNumChannels(), preparedChannels);
+const int totalSamples = floatBuffer.getNumSamples();
 
-for (int ch = 0; ch < numChannels; ++ch) {
-    const float* src = floatBuffer.getReadPointer(ch);
-    double* dst = doubleBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i) {
-        dst[i] = static_cast<double>(src[i]);
+for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
+    const int chunk = std::min(maxBlockSize, totalSamples - offset);
+
+    for (int ch = 0; ch < numChannels; ++ch) {
+        const float* src = floatBuffer.getReadPointer(ch) + offset;
+        double* dst = doubleBuffer.getWritePointer(ch);
+        for (int i = 0; i < chunk; ++i) {
+            dst[i] = static_cast<double>(src[i]);
+        }
     }
-}
 
-juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
-                                    numChannels, numSamples);
-processor.processBlock(blockView);
+    juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
+                                        numChannels, chunk);
+    processor.processBlock(blockView);
 
-for (int ch = 0; ch < numChannels; ++ch) {
-    const double* src = doubleBuffer.getReadPointer(ch);
-    float* dst = floatBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i) {
-        dst[i] = static_cast<float>(src[i]);
+    for (int ch = 0; ch < numChannels; ++ch) {
+        const double* src = doubleBuffer.getReadPointer(ch);
+        float* dst = floatBuffer.getWritePointer(ch) + offset;
+        for (int i = 0; i < chunk; ++i) {
+            dst[i] = static_cast<float>(src[i]);
+        }
     }
 }
 ```
@@ -234,7 +238,7 @@ auto ranges = processor.getDestinationFrequencyRanges();
 
 #### Processing Pipeline
 
-`DTCWPTProcessor` processes audio through four fixed stages. Placing delay compensation before band processing aligns all subbands in time and phase across different depths before cross-band operations run.
+`DTCWPTProcessor` processes audio through four fixed stages. Delay compensation equalizes the total analysis-plus-synthesis path delay across leaves of different depths so perfect reconstruction holds (this differs from analysis-only group delay; per-coefficient causal timestamps follow `BandData::inputStartSample` and `BandDescriptor::stride`).
 
 ```text
 Input -> [Analysis] -> [Delay Compensation] -> [Band Processing] -> [Synthesis] -> Output
@@ -306,7 +310,7 @@ void reset() noexcept;
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-- `prepareToPlay()`: Requires a finite positive `sampleRate`, `maxBlockSize > 0`, `channelNum > 0`, and a non-empty valid `topology`. On validation, allocation, or registered `BandProcessor::prepare()` failure, throws without modifying existing prepared state.
+- `prepareToPlay()`: Requires a finite positive `sampleRate`, `maxBlockSize > 0`, `channelNum > 0`, and a non-empty valid `topology`. On validation, allocation, or registered `BandProcessor::prepare()` failure, throws without modifying existing prepared state (preserving a registered `BandProcessor`'s own prior state requires that custom `BandProcessor::prepare()` implementations also provide strong exception safety).
 - `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks.
 - `getLatency()`: Returns the maximum filter-path delay of the topology in samples, independent of host `maxBlockSize`.
 - `getTailLengthSamples()`: Returns the filter-bank tail length in samples.
@@ -320,6 +324,18 @@ void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```cpp
 enum class BranchKind : std::uint8_t { root, lowChild, highChild };
 
+struct InternalNode {
+    int depth = 0;
+    BranchKind branch = BranchKind::root;
+    int parentIndex = -1;
+    int lowChildIndex = -1;
+    int highChildIndex = -1;
+    bool lowIsLeaf = false;
+    bool highIsLeaf = false;
+
+    bool operator==(const InternalNode&) const noexcept = default;
+};
+
 struct BandDescriptor {
     int depth = 0;
     int stride = 1;
@@ -328,29 +344,40 @@ struct BandDescriptor {
     bool isLowestFrequencyBand = false;
     bool isHighestFrequencyBand = false;
     std::string path;
+
+    bool operator==(const BandDescriptor&) const noexcept;
 };
 
 class Topology {
 public:
     static constexpr int kMaxDepth = 12;
     static Topology fromPaths(std::span<const std::string> paths, int maxDepth = kMaxDepth);
+    static Topology fromPaths(const std::vector<std::string>& paths, int maxDepth = kMaxDepth);
+    static Topology fromPaths(std::initializer_list<std::string> paths, int maxDepth = kMaxDepth);
     static std::optional<Topology> tryFromPaths(std::span<const std::string> paths,
+                                                int maxDepth = kMaxDepth) noexcept;
+    static std::optional<Topology> tryFromPaths(const std::vector<std::string>& paths,
+                                                int maxDepth = kMaxDepth) noexcept;
+    static std::optional<Topology> tryFromPaths(std::initializer_list<std::string> paths,
                                                 int maxDepth = kMaxDepth) noexcept;
     static Topology fullPacket(int depth);
     static Topology waveletTree(int depth);
 
     std::span<const BandDescriptor> bands() const noexcept;
+    std::span<const InternalNode> internalNodes() const noexcept;
     int numBands() const noexcept;
     int numInternalNodes() const noexcept;
     int maxDepth() const noexcept;
     bool empty() const noexcept;
     std::vector<std::string> paths() const;
+    bool operator==(const Topology& other) const noexcept;
+    bool operator!=(const Topology& other) const noexcept;
 };
 
 struct ChannelBandView {
-    double* re;
-    double* im;
-    size_t numSamples;
+    double* re = nullptr;
+    double* im = nullptr;
+    size_t numSamples = 0;
 };
 
 struct BandData {
@@ -372,7 +399,7 @@ public:
     virtual void processAllBands(BandData& data);
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);
-    virtual void reset() = 0;
+    virtual void reset() noexcept = 0;
 };
 
 using BandProcessorFunc =

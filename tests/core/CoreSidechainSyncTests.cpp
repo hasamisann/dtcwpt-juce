@@ -42,7 +42,7 @@ public:
     void prepare(double, int, int, int) override {
     }
 
-    void reset() override {
+    void reset() noexcept override {
         snapshots.clear();
     }
 

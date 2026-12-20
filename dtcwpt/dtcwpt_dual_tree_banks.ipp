@@ -1,5 +1,6 @@
 #include "dtcwpt_dual_tree_banks.h"
 
+#include <juce_core/juce_core.h>
 #include <algorithm>
 #include <bit>
 #include <cassert>
@@ -13,6 +14,7 @@ void DualTreeAnalysisBank::prepare(const Topology& topology, int maxBlockSize, i
     const std::size_t numInternal = internalNodes.size();
     const std::size_t numBands = bands.size();
 
+    maxBlockSize_ = std::max(0, maxBlockSize);
     links_.clear();
     channels_.clear();
     worklist_.clear();
@@ -83,7 +85,10 @@ void DualTreeAnalysisBank::runTree(std::vector<AnalysisNode>& nodes,
             if (node.lowIsLeaf) {
                 const auto band = static_cast<std::size_t>(node.lowChildIndex);
                 const std::size_t cursor = cursors[band];
-                assert(cursor < subbands[band].size());
+                if (cursor >= subbands[band].size()) {
+                    jassertfalse;
+                    return;
+                }
                 subbands[band][cursor] = outputs.low;
                 cursors[band] = cursor + 1;
             } else {
@@ -94,7 +99,10 @@ void DualTreeAnalysisBank::runTree(std::vector<AnalysisNode>& nodes,
             if (node.highIsLeaf) {
                 const auto band = static_cast<std::size_t>(node.highChildIndex);
                 const std::size_t cursor = cursors[band];
-                assert(cursor < subbands[band].size());
+                if (cursor >= subbands[band].size()) {
+                    jassertfalse;
+                    return;
+                }
                 subbands[band][cursor] = outputs.high;
                 cursors[band] = cursor + 1;
             } else {
@@ -113,6 +121,10 @@ void DualTreeAnalysisBank::processChannel(int channel, const double* input,
     auto& storage = channels_[static_cast<std::size_t>(channel)];
     std::fill(storage.reCursors.begin(), storage.reCursors.end(), 0);
     std::fill(storage.imCursors.begin(), storage.imCursors.end(), 0);
+
+    if (numSamples > static_cast<std::size_t>(maxBlockSize_)) {
+        return;
+    }
 
     runTree(storage.reNodes, storage.reSubbands, storage.reCursors, input, numSamples);
     runTree(storage.imNodes, storage.imSubbands, storage.imCursors, input, numSamples);
@@ -284,7 +296,11 @@ void DualTreeSynthesisBank::processChannelAndAverage(int channel,
     auto takeLeaf = [&](int bandIndex, double& re, double& im) noexcept {
         const auto band = static_cast<std::size_t>(bandIndex);
         std::size_t& cursor = storage.leafReadCursors[band];
-        assert(cursor < mainBank.bandSampleCount(channel, bandIndex));
+        if (cursor >= mainBank.bandSampleCount(channel, bandIndex)) {
+            jassertfalse;
+            re = im = 0.0;
+            return;
+        }
         re = mainBank.realBandData(channel, bandIndex)[cursor];
         im = mainBank.imagBandData(channel, bandIndex)[cursor];
         ++cursor;

@@ -72,6 +72,7 @@ private:
                  const double* input,
                  std::size_t numSamples) noexcept;
 
+    int maxBlockSize_ = 0;
     std::vector<InternalNode> links_;
     std::vector<ChannelStorage> channels_;
     std::vector<DenseWorkItem> worklist_;

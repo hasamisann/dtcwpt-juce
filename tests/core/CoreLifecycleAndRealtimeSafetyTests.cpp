@@ -28,6 +28,7 @@ namespace {
 constexpr double kSampleRate = 48000.0;
 constexpr int kPreparedBlockSize = 64;
 
+static_assert(noexcept(std::declval<dtcwpt::BandProcessor&>().reset()));
 static_assert(noexcept(std::declval<dtcwpt::DTCWPTProcessor&>().processBlock(
                   std::declval<juce::AudioBuffer<double>&>())),
               "processBlock(buffer) must be noexcept");
@@ -59,7 +60,7 @@ public:
         ++prepareCount;
     }
 
-    void reset() override {
+    void reset() noexcept override {
         stateValue = 0.75;
         ++resetCount;
     }
@@ -94,7 +95,7 @@ public:
         envelope_.assign(numBands_ * numChannels_, 0.0);
     }
 
-    void reset() override {
+    void reset() noexcept override {
         std::fill(envelope_.begin(), envelope_.end(), 0.0);
         ++resetCount;
     }

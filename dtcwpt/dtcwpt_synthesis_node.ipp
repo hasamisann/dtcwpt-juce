@@ -22,12 +22,10 @@ std::vector<double> extractPhase(std::span<const double> kernel, size_t parity) 
 } // namespace
 
 SynthesisNode::SynthesisNode(const filters::FilterCoefficients& coefs)
-    : filterLowEven_(extractPhase(coefs.g0, 0), coefs.d0)
-    , filterLowOdd_(extractPhase(coefs.g0, 1), coefs.d0)
-    , filterHighEven_(extractPhase(coefs.g1, 0), coefs.d1)
-    , filterHighOdd_(extractPhase(coefs.g1, 1), coefs.d1)
-    , delayLow_(coefs.d0)
-    , delayHigh_(coefs.d1) {
+    : filterLowEven_(extractPhase(coefs.g0, 0))
+    , filterLowOdd_(extractPhase(coefs.g0, 1))
+    , filterHighEven_(extractPhase(coefs.g1, 0))
+    , filterHighOdd_(extractPhase(coefs.g1, 1)) {
     assert(!coefs.g0.empty());
     assert(!coefs.g1.empty());
 }

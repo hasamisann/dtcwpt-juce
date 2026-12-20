@@ -10,6 +10,13 @@ namespace dtcwpt {
 
 namespace {
 
+// Both trees and both branches must agree for a single path delay to align them.
+static_assert(filters::CDF_RE.d0 == filters::CDF_IM.d0 && filters::CDF_RE.d0 == filters::CDF_RE.d1
+              && filters::CDF_IM.d0 == filters::CDF_IM.d1);
+static_assert(filters::QSHIFT14_RE.d0 == filters::QSHIFT14_IM.d0 && filters::QSHIFT14_RE.d0 == filters::QSHIFT14_RE.d1
+              && filters::QSHIFT14_IM.d0 == filters::QSHIFT14_IM.d1);
+static_assert(filters::PACKET.d0 == filters::QSHIFT14_RE.d0 && filters::PACKET.d0 == filters::PACKET.d1);
+
 int lastNonZeroTap(std::span<const double> kernel) noexcept {
     for (std::size_t index = kernel.size(); index > 0; --index) {
         if (std::fpclassify(kernel[index - 1]) != FP_ZERO) {

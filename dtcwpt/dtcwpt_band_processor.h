@@ -43,7 +43,7 @@ public:
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);
 
-    virtual void reset() = 0;
+    virtual void reset() noexcept = 0;
 };
 
 using BandProcessorFunc = std::function<void(int bandIndex, double* re, double* im, size_t numSamples)>;

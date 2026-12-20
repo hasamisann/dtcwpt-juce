@@ -58,7 +58,7 @@ public:
         energies.assign(static_cast<std::size_t>(numBands), 0.0);
     }
 
-    void reset() override {
+    void reset() noexcept override {
         std::fill(energies.begin(), energies.end(), 0.0);
     }
 
@@ -87,7 +87,7 @@ public:
     void prepare(double, int, int, int) override {
     }
 
-    void reset() override {
+    void reset() noexcept override {
     }
 
     void processBand(int bandIndex, double* re, double* im, size_t numSamples) override {
@@ -106,7 +106,7 @@ public:
         bandCount = static_cast<std::size_t>(numBands);
     }
 
-    void reset() override {
+    void reset() noexcept override {
         real.clear();
         imag.clear();
     }
@@ -132,7 +132,7 @@ public:
         bandCount = static_cast<std::size_t>(numBands);
     }
 
-    void reset() override {
+    void reset() noexcept override {
         real.clear();
         imag.clear();
         envelope.clear();
@@ -178,7 +178,7 @@ public:
         imagEnergy = 0.0;
     }
 
-    void reset() override {
+    void reset() noexcept override {
         realEnergy = 0.0;
         imagEnergy = 0.0;
     }

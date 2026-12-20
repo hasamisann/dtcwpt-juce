@@ -1,4 +1,6 @@
 #include "../util/TopologyFixtures.h"
+#include "../util/AllocationTracker.h"
+#include <dtcwpt/dtcwpt_dual_tree_banks.h>
 
 #include <dtcwpt/dtcwpt_processor.h>
 #include <dtcwpt/dtcwpt_topology.h>
@@ -26,6 +28,29 @@ public:
 
         beginTest("Topology value object exposes dense immutable descriptors and factories");
         testTopologyValueObject();
+
+        beginTest("SPEC-001 Copy assignment failure preserves a usable topology");
+        const auto original = dtcwpt::Topology::fullPacket(1);
+        const auto replacement = dtcwpt::Topology::fullPacket(4);
+        auto target = original;
+        bool failed = false;
+        try {
+            ScopedAllocationFailureInjector injector(2);
+            target = replacement;
+        } catch (const std::bad_alloc&) {
+            failed = true;
+        }
+        expect(failed, "second allocation failed");
+        expect(target == original && target.numBands() == 2 && target.numInternalNodes() == 1
+               && target.maxDepth() == 1, "all original descriptors survive assignment failure");
+        dtcwpt::DualTreeAnalysisBank bank;
+        bank.prepare(target, 4, 1, {});
+        double signal[5]{};
+        bank.processChannel(0, signal, 4);
+        expect(bank.bandSampleCount(0, 0) == 2, "original bank processes samples");
+        bank.reset();
+        bank.processChannel(0, signal, 5);
+        expect(bank.bandSampleCount(0, 0) == 0, "oversized block rejected");
 
         beginTest("accepts valid complete binary leaf sets");
         testAcceptsValidCompleteLeafSets();

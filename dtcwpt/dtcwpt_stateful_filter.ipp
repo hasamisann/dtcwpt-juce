@@ -6,10 +6,8 @@
 
 namespace dtcwpt {
 
-StatefulFilter::StatefulFilter(std::span<const double> kernel, int delay)
-    : delay_(delay) {
+StatefulFilter::StatefulFilter(std::span<const double> kernel) {
     assert(!kernel.empty());
-    assert(delay >= 0);
 
     const auto isNonZero = [](double c) noexcept {
         return std::fpclassify(c) != FP_ZERO;

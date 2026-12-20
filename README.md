@@ -138,32 +138,36 @@ processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
 
 #### JUCEプラグインでのfloatとdoubleの変換
 
-本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で事前確保した`juce::AudioBuffer<double>`を介して変換してください。
+本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で準備したチャンネル数と`maxBlockSize`で`juce::AudioBuffer<double>`を事前確保し、ホストから`maxBlockSize`を超えるブロックが渡されても安全に処理できるよう`maxBlockSize`単位でチャンク分割して変換してください（なおJUCEの外部ポインタ配列コンストラクタは32チャンネル以上でヒープ確保を伴うため、33チャンネル以上を扱う場合はチャンネルごとに独立した事前確保バッファを用いてください）。
 
 ```cpp
 // prepareToPlay()内で事前に確保しておく
-// doubleBuffer.setSize(numChannels, maxBlockSize);
+// doubleBuffer.setSize(preparedChannels, maxBlockSize);
 
-const int numChannels = floatBuffer.getNumChannels();
-const int numSamples = floatBuffer.getNumSamples();
+const int numChannels = std::min(floatBuffer.getNumChannels(), preparedChannels);
+const int totalSamples = floatBuffer.getNumSamples();
 
-for (int ch = 0; ch < numChannels; ++ch) {
-    const float* src = floatBuffer.getReadPointer(ch);
-    double* dst = doubleBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i) {
-        dst[i] = static_cast<double>(src[i]);
+for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
+    const int chunk = std::min(maxBlockSize, totalSamples - offset);
+
+    for (int ch = 0; ch < numChannels; ++ch) {
+        const float* src = floatBuffer.getReadPointer(ch) + offset;
+        double* dst = doubleBuffer.getWritePointer(ch);
+        for (int i = 0; i < chunk; ++i) {
+            dst[i] = static_cast<double>(src[i]);
+        }
     }
-}
 
-juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
-                                    numChannels, numSamples);
-processor.processBlock(blockView);
+    juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
+                                        numChannels, chunk);
+    processor.processBlock(blockView);
 
-for (int ch = 0; ch < numChannels; ++ch) {
-    const double* src = doubleBuffer.getReadPointer(ch);
-    float* dst = floatBuffer.getWritePointer(ch);
-    for (int i = 0; i < numSamples; ++i) {
-        dst[i] = static_cast<float>(src[i]);
+    for (int ch = 0; ch < numChannels; ++ch) {
+        const double* src = doubleBuffer.getReadPointer(ch);
+        float* dst = floatBuffer.getWritePointer(ch) + offset;
+        for (int i = 0; i < chunk; ++i) {
+            dst[i] = static_cast<float>(src[i]);
+        }
     }
 }
 ```
@@ -234,7 +238,7 @@ auto ranges = processor.getDestinationFrequencyRanges();
 
 #### 処理パイプライン
 
-`DTCWPTProcessor`は固定の4ステージで信号を処理します。遅延補償をバンド処理より前に配置することで、深度が異なるサブバンド間でも時刻と位相が揃った状態でクロスバンド処理を適用できます。
+`DTCWPTProcessor`は固定の4ステージで信号を処理します。遅延補償ステージは、異なる深度のリーフ間で解析から合成までの総経路遅延差を揃えて完全再構成を満たすための補償であり、解析フィルタ単独の群遅延差とは異なります。各サブバンド係数の到着時刻は`BandData::inputStartSample`および`BandDescriptor::stride`から決定できます。
 
 ```text
 入力 -> [解析] -> [遅延補償] -> [バンド処理] -> [合成] -> 出力
@@ -306,7 +310,7 @@ void reset() noexcept;
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-- `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および空でない有効な`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します。
+- `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および空でない有効な`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します（登録済み`BandProcessor`自身の既存状態まで保持するには、ユーザ側の`BandProcessor::prepare()`実装も強い例外安全を満たす必要があります）。
 - `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。
 - `getLatency()`: トポロジーの最大フィルタ経路遅延をサンプル数で返します。ホストの`maxBlockSize`には依存しません。
 - `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。
@@ -320,6 +324,18 @@ void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```cpp
 enum class BranchKind : std::uint8_t { root, lowChild, highChild };
 
+struct InternalNode {
+    int depth = 0;
+    BranchKind branch = BranchKind::root;
+    int parentIndex = -1;
+    int lowChildIndex = -1;
+    int highChildIndex = -1;
+    bool lowIsLeaf = false;
+    bool highIsLeaf = false;
+
+    bool operator==(const InternalNode&) const noexcept = default;
+};
+
 struct BandDescriptor {
     int depth = 0;
     int stride = 1;
@@ -328,29 +344,40 @@ struct BandDescriptor {
     bool isLowestFrequencyBand = false;
     bool isHighestFrequencyBand = false;
     std::string path;
+
+    bool operator==(const BandDescriptor&) const noexcept;
 };
 
 class Topology {
 public:
     static constexpr int kMaxDepth = 12;
     static Topology fromPaths(std::span<const std::string> paths, int maxDepth = kMaxDepth);
+    static Topology fromPaths(const std::vector<std::string>& paths, int maxDepth = kMaxDepth);
+    static Topology fromPaths(std::initializer_list<std::string> paths, int maxDepth = kMaxDepth);
     static std::optional<Topology> tryFromPaths(std::span<const std::string> paths,
+                                                int maxDepth = kMaxDepth) noexcept;
+    static std::optional<Topology> tryFromPaths(const std::vector<std::string>& paths,
+                                                int maxDepth = kMaxDepth) noexcept;
+    static std::optional<Topology> tryFromPaths(std::initializer_list<std::string> paths,
                                                 int maxDepth = kMaxDepth) noexcept;
     static Topology fullPacket(int depth);
     static Topology waveletTree(int depth);
 
     std::span<const BandDescriptor> bands() const noexcept;
+    std::span<const InternalNode> internalNodes() const noexcept;
     int numBands() const noexcept;
     int numInternalNodes() const noexcept;
     int maxDepth() const noexcept;
     bool empty() const noexcept;
     std::vector<std::string> paths() const;
+    bool operator==(const Topology& other) const noexcept;
+    bool operator!=(const Topology& other) const noexcept;
 };
 
 struct ChannelBandView {
-    double* re;
-    double* im;
-    size_t numSamples;
+    double* re = nullptr;
+    double* im = nullptr;
+    size_t numSamples = 0;
 };
 
 struct BandData {
@@ -372,7 +399,7 @@ public:
     virtual void processAllBands(BandData& data);
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);
-    virtual void reset() = 0;
+    virtual void reset() noexcept = 0;
 };
 
 using BandProcessorFunc =

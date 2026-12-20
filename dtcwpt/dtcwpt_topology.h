@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace dtcwpt {
@@ -56,7 +57,11 @@ public:
 
     Topology() = default;
     Topology(const Topology&) = default;
-    Topology& operator=(const Topology&) = default;
+    Topology& operator=(const Topology& other) {
+        Topology copy(other);
+        *this = std::move(copy);
+        return *this;
+    }
     Topology(Topology&&) noexcept = default;
     Topology& operator=(Topology&&) noexcept = default;
 

@@ -32,7 +32,7 @@ public:
         energies.assign(static_cast<std::size_t>(numBands), 0.0);
     }
 
-    void reset() override {
+    void reset() noexcept override {
         std::fill(energies.begin(), energies.end(), 0.0);
     }
 
@@ -257,7 +257,7 @@ public:
     void prepare(double, int, int, int) override {
     }
 
-    void reset() override {
+    void reset() noexcept override {
         bandIndices.clear();
         sampleCounts.clear();
     }
@@ -357,7 +357,7 @@ public:
         events->push_back(name + ":prepare");
     }
 
-    void reset() override {
+    void reset() noexcept override {
         events->push_back(name + ":reset");
     }
 
@@ -380,7 +380,7 @@ public:
         lastNumChannels = numChannels;
     }
 
-    void reset() override {
+    void reset() noexcept override {
         ++resetCount;
     }
 

@@ -24,7 +24,7 @@ public:
     void prepare(double /*sampleRate*/, int /*maxSamplesPerBand*/,
                  int /*numBands*/, int /*numChannels*/) override {}
 
-    void reset() override {}
+    void reset() noexcept override {}
 
     void processBand(int bandIndex, double* re, double* im, size_t numSamples) override {
         func_(bandIndex, re, im, numSamples);

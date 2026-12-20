@@ -43,7 +43,7 @@ public:
         }
     }
 
-    void reset() override {
+    void reset() noexcept override {
     }
 
     void processAllBands(dtcwpt::BandData& data) override {
@@ -133,7 +133,7 @@ public:
         preparedNumChannels = numChannels;
     }
 
-    void reset() override {
+    void reset() noexcept override {
         records.clear();
         zeroTotalCalls = 0;
         boundsViolations = 0;

@@ -8,15 +8,11 @@ namespace dtcwpt {
 
 class StatefulFilter {
 public:
-    StatefulFilter() = default;
-
-    StatefulFilter(std::span<const double> kernel, int delay);
+    explicit StatefulFilter(std::span<const double> kernel);
 
     void pushSample(double x) noexcept;
 
     double filtering() noexcept;
-
-    int getDelay() const noexcept { return delay_; }
 
     void reset() noexcept;
 
@@ -26,7 +22,6 @@ private:
     size_t size_ = 1;
     size_t cursor_ = 0;
     size_t readOffset_ = 0;
-    int delay_ = 0;
 };
 
 } // namespace dtcwpt
