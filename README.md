@@ -138,7 +138,7 @@ processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
 
 #### JUCEプラグインでのfloatとdoubleの変換
 
-本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で準備したチャンネル数と`maxBlockSize`で`juce::AudioBuffer<double>`を事前確保し、ホストから`maxBlockSize`を超えるブロックが渡されても安全に処理できるよう`maxBlockSize`単位でチャンク分割して変換してください（なおJUCEの外部ポインタ配列ビューコンストラクタは32チャンネル以上でヒープ確保を伴うため、32チャンネル以上を扱う場合は事前確保済みの多チャンネル`juce::AudioBuffer<double>`を直接渡してください）。
+本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で準備したチャンネル数と`maxBlockSize`で`juce::AudioBuffer<double>`を事前確保し、ホストから`maxBlockSize`を超えるブロックが渡されても安全に処理できるよう`maxBlockSize`単位でチャンク分割して変換してください。各チャンクでは`setSize(numChannels, chunk, false, false, true)`で確保済み容量内の論理サイズだけを更新して`doubleBuffer`を直接渡すことで、32チャンネル以上でもヒープ確保を発生させずに処理できます。
 
 ```cpp
 // prepareToPlay()内で事前に確保しておく
@@ -149,6 +149,7 @@ const int totalSamples = floatBuffer.getNumSamples();
 
 for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
     const int chunk = std::min(maxBlockSize, totalSamples - offset);
+    doubleBuffer.setSize(numChannels, chunk, false, false, true);
 
     for (int ch = 0; ch < numChannels; ++ch) {
         const float* src = floatBuffer.getReadPointer(ch) + offset;
@@ -158,9 +159,7 @@ for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
         }
     }
 
-    juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
-                                        numChannels, chunk);
-    processor.processBlock(blockView);
+    processor.processBlock(doubleBuffer);
 
     for (int ch = 0; ch < numChannels; ++ch) {
         const double* src = doubleBuffer.getReadPointer(ch);

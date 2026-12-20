@@ -801,6 +801,15 @@ void testStrongExceptionSafetyBankPrepare() {
     const auto warmup = seededWhiteNoise(128, 3101U);
     const auto continuation = seededWhiteNoise(96, 3102U);
 
+    for (int invalidSize : {0, -1}) {
+        bool rejected = false;
+        try {
+            dtcwpt::DelayBuffer invalid(1, invalidSize);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected, "delay buffer rejects non-positive block size");
+    }
     std::size_t analysisAllocations = 0;
     {
         dtcwpt::DualTreeAnalysisBank probe;
@@ -825,6 +834,13 @@ void testStrongExceptionSafetyBankPrepare() {
         subject.processChannel(1, warmup.data() + 64, 64);
         control.processChannel(1, warmup.data() + 64, 64);
 
+        bool rejected = false;
+        try {
+            subject.prepare(topologyA, blockSize, numChannels, std::array{1, 0, 2, -1});
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected, "negative leaf delay rejected before changing warmed analysis bank");
         bool threwBadAlloc = false;
         bool threwOther = false;
         bool injectorFired = false;

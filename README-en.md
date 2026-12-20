@@ -138,7 +138,7 @@ processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
 
 #### Converting Between float and double in a JUCE Plugin
 
-This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, pre-allocate a `juce::AudioBuffer<double>` in `prepareToPlay()` for `preparedChannels` and `maxBlockSize`, and chunk the conversion in slices of at most `maxBlockSize` so oversized host blocks stay within bounds (note that JUCE's external-pointer `AudioBuffer` view allocates on the heap for 32 or more channels; for 32 or more channels, pass a pre-allocated multi-channel `juce::AudioBuffer<double>` directly).
+This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, pre-allocate a `juce::AudioBuffer<double>` in `prepareToPlay()` for `preparedChannels` and `maxBlockSize`, and chunk the conversion in slices of at most `maxBlockSize` so oversized host blocks stay within bounds. Before converting each chunk, update the logical view inside the pre-allocated capacity with `setSize(numChannels, chunk, false, false, true)` and pass `doubleBuffer` directly; this avoids heap allocations even for 32 or more channels.
 
 ```cpp
 // Pre-allocate in prepareToPlay():
@@ -149,6 +149,7 @@ const int totalSamples = floatBuffer.getNumSamples();
 
 for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
     const int chunk = std::min(maxBlockSize, totalSamples - offset);
+    doubleBuffer.setSize(numChannels, chunk, false, false, true);
 
     for (int ch = 0; ch < numChannels; ++ch) {
         const float* src = floatBuffer.getReadPointer(ch) + offset;
@@ -158,9 +159,7 @@ for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
         }
     }
 
-    juce::AudioBuffer<double> blockView(doubleBuffer.getArrayOfWritePointers(),
-                                        numChannels, chunk);
-    processor.processBlock(blockView);
+    processor.processBlock(doubleBuffer);
 
     for (int ch = 0; ch < numChannels; ++ch) {
         const double* src = doubleBuffer.getReadPointer(ch);

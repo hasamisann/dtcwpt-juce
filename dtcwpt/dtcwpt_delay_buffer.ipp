@@ -3,13 +3,14 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <stdexcept>
 
 namespace dtcwpt {
 
 DelayBuffer::DelayBuffer(int delaySamples, int blockSize)
     : delay_(delaySamples) {
-    assert(delaySamples >= 0);
-    assert(blockSize > 0);
+    if (delaySamples < 0 || blockSize <= 0)
+        throw std::invalid_argument("Delay must be non-negative and block size positive");
 
     const size_t minimumSize = static_cast<size_t>(blockSize) * 2
                              + static_cast<size_t>(delaySamples);
