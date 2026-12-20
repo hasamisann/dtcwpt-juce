@@ -36,6 +36,56 @@ static_assert(noexcept(std::declval<dtcwpt::DTCWPTProcessor&>().processBlock(
                   static_cast<const juce::AudioBuffer<double>*>(nullptr))),
               "processBlock(buffer, sidechain) must be noexcept");
 
+enum class BandPrepareFailure {
+    none,
+    runtimeError,
+    badAlloc
+};
+
+class StatefulGainBandProcessor : public dtcwpt::BandProcessor {
+public:
+    explicit StatefulGainBandProcessor(BandPrepareFailure failureIn = BandPrepareFailure::none)
+        : failure(failureIn) {
+    }
+
+    void prepare(double, int, int, int) override {
+        if (failure == BandPrepareFailure::runtimeError) {
+            throw std::runtime_error("band processor prepare failure");
+        }
+        if (failure == BandPrepareFailure::badAlloc) {
+            throw std::bad_alloc();
+        }
+        stateValue = 0.75;
+        ++prepareCount;
+    }
+
+    void reset() override {
+        stateValue = 0.75;
+        ++resetCount;
+    }
+
+    void processAllBands(dtcwpt::BandData& data) override {
+        ++processCount;
+        for (int channel = 0; channel < data.numChannels; ++channel) {
+            for (int band = 0; band < data.numBands; ++band) {
+                auto& view = data.bands[static_cast<std::size_t>(channel)][static_cast<std::size_t>(band)];
+                for (std::size_t index = 0; index < view.numSamples; ++index) {
+                    stateValue = 0.9 * stateValue + 0.1 * std::abs(view.re[index]);
+                    const double gain = 0.5 + 0.1 * stateValue;
+                    view.re[index] *= gain;
+                    view.im[index] *= gain;
+                }
+            }
+        }
+    }
+
+    BandPrepareFailure failure = BandPrepareFailure::none;
+    double stateValue = 0.75;
+    int prepareCount = 0;
+    int resetCount = 0;
+    int processCount = 0;
+};
+
 class StatefulMixBandProcessor : public dtcwpt::BandProcessor {
 public:
     void prepare(double, int, int numBands, int numChannels) override {
@@ -187,7 +237,6 @@ void testUnpreparedProcessorSafety() {
 
     bool threw = false;
     try {
-        processWithStagedSidechain(processor, main, sidechain);
         processor.processBlock(main, &sidechain);
         processor.processBlock(main, static_cast<const juce::AudioBuffer<double>*>(nullptr));
         processor.processBlock(zero);
@@ -241,7 +290,7 @@ void testResetContract() {
             seededWhiteNoise(128, 201U),
             seededWhiteNoise(128, 202U)
         };
-        runStream(firstProcessor, firstMain, {32, 64, 32}, &firstSidechain, SidechainRouting::staged);
+        runStream(firstProcessor, firstMain, {32, 64, 32}, &firstSidechain, SidechainRouting::direct);
 
         const int resetsBefore = statefulObserved->resetCount;
         firstProcessor.reset();
@@ -257,14 +306,14 @@ void testResetContract() {
             seededWhiteNoise(117, 402U)
         };
         const auto afterReset = runStream(firstProcessor, secondMain, {17, 64, 36}, &secondSidechain,
-                                          SidechainRouting::staged).output;
+                                          SidechainRouting::direct).output;
 
         auto freshStateful = std::make_unique<StatefulMixBandProcessor>();
         dtcwpt::DTCWPTProcessor freshProcessor;
         freshProcessor.setBandProcessor(std::move(freshStateful));
         freshProcessor.prepareToPlay(kSampleRate, kPreparedBlockSize, stereoConfig, 2);
         const auto freshOutput = runStream(freshProcessor, secondMain, {17, 64, 36}, &secondSidechain,
-                                           SidechainRouting::staged).output;
+                                           SidechainRouting::direct).output;
         expect(juce::exactlyEqual(maxAbsDifference(afterReset, freshOutput), 0.0),
                "reset output is bit-identical to a fresh engine with sidechain and stateful processor");
     }
@@ -444,15 +493,13 @@ void testStrongExceptionSafetyInvalidArguments() {
     expect(maxAbsDifference(initialSubject, initialControl) <= 1.0e-12,
            "subject and control start aligned");
 
-    const std::vector<TopologySpec> invalidTopologies{
-        makeTopology({}, 12),
-        makeTopology({"LL", "H"}, 12),
-        makeTopology({"L", "LL", "H"}, 12),
-        makeTopology(waveletTreePaths(4), 3)
+    const std::vector<TopologySpec> invalidTopologies{TopologySpec{}};
+    const std::vector<double> invalidSampleRates{
+        0.0, -48000.0, std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()
     };
-    const std::vector<double> invalidSampleRates{0.0, -48000.0};
     const std::vector<int> invalidBlockSizes{0, -64};
-    const std::vector<int> invalidChannels{0, 3, -1};
+    const std::vector<int> invalidChannels{0, -1};
 
     auto rejectAndVerify = [&](const std::function<void()>& action, const juce::String& label) {
         bool threwInvalidArgument = false;
@@ -600,6 +647,149 @@ void testStrongExceptionSafetyAllocationFailures() {
     expect(failureIndicesTested > 0, "allocation failure sweep exercises failing indices");
 }
 
+void testStrongExceptionSafetyBandProcessorPrepareFailures() {
+    const auto topologyA = makeTopology(waveletTreePaths(4), 4);
+    const auto topologyB = makeTopology(fullPacketPaths(3), 3);
+    constexpr int warmupSamples = 320;
+    constexpr int continuationSamples = 640;
+    const auto warmupInput = MultiChannelSignal{
+        seededWhiteNoise(warmupSamples, 1401U),
+        seededWhiteNoise(warmupSamples, 1402U)
+    };
+    const auto continuationInput = MultiChannelSignal{
+        seededWhiteNoise(continuationSamples, 1501U),
+        seededWhiteNoise(continuationSamples, 1502U)
+    };
+
+    for (BandPrepareFailure mode : {BandPrepareFailure::runtimeError, BandPrepareFailure::badAlloc}) {
+        const juce::String modeName = mode == BandPrepareFailure::runtimeError ? "runtime_error" : "bad_alloc";
+        dtcwpt::DTCWPTProcessor subject;
+        dtcwpt::DTCWPTProcessor control;
+        auto subjectBand = std::make_unique<StatefulGainBandProcessor>();
+        auto controlBand = std::make_unique<StatefulGainBandProcessor>();
+        auto* subjectObserved = subjectBand.get();
+        auto* controlObserved = controlBand.get();
+        subject.setBandProcessor(std::move(subjectBand));
+        control.setBandProcessor(std::move(controlBand));
+        subject.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+        control.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+        (void) runStream(subject, warmupInput, {kPreparedBlockSize});
+        (void) runStream(control, warmupInput, {kPreparedBlockSize});
+
+        const auto baselineTopology = subject.getTopology();
+        const int baselineLatency = subject.getLatency();
+        const int baselineTail = subject.getTailLengthSamples();
+        const auto baselineRanges = subject.getDestinationFrequencyRanges();
+        const double baselineState = subjectObserved->stateValue;
+        const int baselineProcessCount = subjectObserved->processCount;
+        expect(juce::exactlyEqual(subjectObserved->stateValue, controlObserved->stateValue),
+               modeName + ": subject and control start with identical band state");
+
+        subjectObserved->failure = mode;
+        bool threwExpected = false;
+        bool threwOther = false;
+        try {
+            subject.prepareToPlay(44100.0, 128, topologyB, 1);
+        } catch (const std::runtime_error&) {
+            threwExpected = mode == BandPrepareFailure::runtimeError;
+        } catch (const std::bad_alloc&) {
+            threwExpected = mode == BandPrepareFailure::badAlloc;
+        } catch (...) {
+            threwOther = true;
+        }
+        expect(threwExpected, modeName + ": second prepareToPlay throws expected exception");
+        expect(!threwOther, modeName + ": second prepareToPlay throws only expected exception");
+        expect(subject.getTopology() == baselineTopology, modeName + ": topology unchanged");
+        expect(subject.getTopology() == control.getTopology(), modeName + ": topology matches control");
+        expectEquals(subject.getLatency(), baselineLatency, modeName + ": latency unchanged");
+        expectEquals(subject.getTailLengthSamples(), baselineTail, modeName + ": tail unchanged");
+        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
+               modeName + ": frequency ranges unchanged");
+        expectEquals(subjectObserved->prepareCount, 1, modeName + ": prepare count unchanged");
+        expectEquals(subjectObserved->resetCount, 1, modeName + ": reset count unchanged");
+        expectEquals(subjectObserved->processCount, baselineProcessCount,
+                     modeName + ": process count unchanged by failed prepare");
+        expect(juce::exactlyEqual(subjectObserved->stateValue, baselineState),
+               modeName + ": band processor state unchanged after failed prepare");
+
+        subjectObserved->failure = BandPrepareFailure::none;
+        const auto subjectOutput = runStream(subject, continuationInput, {13, 29, 64, 150}).output;
+        const auto controlOutput = runStream(control, continuationInput, {13, 29, 64, 150}).output;
+        const double difference = maxAbsDifference(subjectOutput, controlOutput);
+        expect(juce::exactlyEqual(difference, 0.0),
+               modeName + ": continued audio bit-identical to control max difference "
+                   + juce::String(difference, 15));
+        expect(allSamplesFinite(subjectOutput), modeName + ": continued audio finite");
+        expect(subjectObserved->processCount > baselineProcessCount,
+               modeName + ": registered band processor remains active");
+        expectEquals(subjectObserved->processCount, controlObserved->processCount,
+                     modeName + ": registered band processor callback count matches control");
+        expect(juce::exactlyEqual(subjectObserved->stateValue, controlObserved->stateValue),
+               modeName + ": band processor state matches control after continuation");
+    }
+
+    for (BandPrepareFailure mode : {BandPrepareFailure::runtimeError, BandPrepareFailure::badAlloc}) {
+        const juce::String modeName = mode == BandPrepareFailure::runtimeError ? "runtime_error" : "bad_alloc";
+        dtcwpt::DTCWPTProcessor subject;
+        dtcwpt::DTCWPTProcessor control;
+        auto subjectBand = std::make_unique<StatefulGainBandProcessor>();
+        auto controlBand = std::make_unique<StatefulGainBandProcessor>();
+        auto* subjectObserved = subjectBand.get();
+        auto* controlObserved = controlBand.get();
+        subject.setBandProcessor(std::move(subjectBand));
+        control.setBandProcessor(std::move(controlBand));
+        subject.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+        control.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+        (void) runStream(subject, warmupInput, {kPreparedBlockSize});
+        (void) runStream(control, warmupInput, {kPreparedBlockSize});
+
+        const auto baselineTopology = subject.getTopology();
+        const int baselineLatency = subject.getLatency();
+        const int baselineTail = subject.getTailLengthSamples();
+        const auto baselineRanges = subject.getDestinationFrequencyRanges();
+        const double baselineState = subjectObserved->stateValue;
+        const int baselineProcessCount = subjectObserved->processCount;
+
+        bool threwExpected = false;
+        bool threwOther = false;
+        try {
+            subject.setBandProcessor(std::make_unique<StatefulGainBandProcessor>(mode));
+        } catch (const std::runtime_error&) {
+            threwExpected = mode == BandPrepareFailure::runtimeError;
+        } catch (const std::bad_alloc&) {
+            threwExpected = mode == BandPrepareFailure::badAlloc;
+        } catch (...) {
+            threwOther = true;
+        }
+        expect(threwExpected, modeName + ": setBandProcessor throws expected exception");
+        expect(!threwOther, modeName + ": setBandProcessor throws only expected exception");
+        expect(subject.getTopology() == baselineTopology, modeName + ": setBandProcessor keeps topology");
+        expectEquals(subject.getLatency(), baselineLatency, modeName + ": setBandProcessor keeps latency");
+        expectEquals(subject.getTailLengthSamples(), baselineTail, modeName + ": setBandProcessor keeps tail");
+        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
+               modeName + ": setBandProcessor keeps frequency ranges");
+        expectEquals(subjectObserved->prepareCount, 1, modeName + ": old processor prepare count unchanged");
+        expectEquals(subjectObserved->resetCount, 1, modeName + ": old processor reset count unchanged");
+        expectEquals(subjectObserved->processCount, baselineProcessCount,
+                     modeName + ": old processor process count unchanged by failed swap");
+        expect(juce::exactlyEqual(subjectObserved->stateValue, baselineState),
+               modeName + ": old processor state unchanged after failed swap");
+
+        const auto subjectOutput = runStream(subject, continuationInput, {13, 29, 64, 150}).output;
+        const auto controlOutput = runStream(control, continuationInput, {13, 29, 64, 150}).output;
+        const double difference = maxAbsDifference(subjectOutput, controlOutput);
+        expect(juce::exactlyEqual(difference, 0.0),
+               modeName + ": old band processor output bit-identical to control max difference "
+                   + juce::String(difference, 15));
+        expect(subjectObserved->processCount > baselineProcessCount,
+               modeName + ": old band processor remains active after failed swap");
+        expectEquals(subjectObserved->processCount, controlObserved->processCount,
+                     modeName + ": old band processor callback count matches control");
+        expect(juce::exactlyEqual(subjectObserved->stateValue, controlObserved->stateValue),
+               modeName + ": old band processor state matches control after continuation");
+    }
+}
+
 void testRealtimeAllocationAndNoexcept() {
     const auto config = makeTopology(fullPacketPaths(4), 4);
     constexpr int oversizedLength = 4 * kPreparedBlockSize + 13;
@@ -643,10 +833,10 @@ void testRealtimeAllocationAndNoexcept() {
             plain.processBlock(prime);
             plain.processBlock(oversized);
             plain.processBlock(normal, &sidechainNormal);
-            processWithStagedSidechain(plain, normal, sidechainNormal);
+            plain.processBlock(normal, &sidechainNormal);
             plain.processBlock(prime, &sidechainPrime);
-            processWithStagedSidechain(plain, oversized, sidechainOversized);
-            processWithStagedSidechain(plain, zero, sidechainZero);
+            plain.processBlock(oversized, &sidechainOversized);
+            plain.processBlock(zero, &sidechainZero);
             plain.reset();
         }
         expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(0),
@@ -677,22 +867,22 @@ void testRealtimeAllocationAndNoexcept() {
             processor.processBlock(oversized);
             processor.processBlock(mainMono);
             processor.processBlock(mainThreeChannels);
-            processWithStagedSidechain(processor, normal, sidechainNormal);
+            processor.processBlock(normal, &sidechainNormal);
             processor.processBlock(normal, &sidechainNormal);
             processor.processBlock(normal, &sidechainMono);
             processor.processBlock(normal, &sidechainMismatchedLength);
             processor.processBlock(prime, &sidechainPrime);
             processor.processBlock(oversized, &sidechainOversized);
             processor.processBlock(zero, &sidechainZero);
-            processWithStagedSidechain(processor, zero, sidechainZero);
+            processor.processBlock(zero, &sidechainZero);
             processor.reset();
         }
         expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(0),
-                     "processBlock/processSidechain perform zero allocations for all block forms");
+                     "processBlock with sidechain performs zero allocations for all block forms");
         expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
-                     "processBlock/processSidechain perform zero deallocations for all block forms");
+                     "processBlock with sidechain performs zero deallocations for all block forms");
         expectEquals(counter.getTotalHeapOperations(), static_cast<std::size_t>(0),
-                     "processBlock/processSidechain perform zero heap operations for all block forms");
+                     "processBlock with sidechain performs zero heap operations for all block forms");
     }
 }
 
@@ -723,6 +913,9 @@ public:
 
         beginTest("Failed re-prepare allocations leave prior state intact");
         testStrongExceptionSafetyAllocationFailures();
+
+        beginTest("Failed band processor prepare and swap leave prior engine and band state intact");
+        testStrongExceptionSafetyBandProcessorPrepareFailures();
 
         beginTest("Realtime entry points are noexcept and allocation-free");
         testRealtimeAllocationAndNoexcept();

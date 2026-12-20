@@ -214,34 +214,6 @@ void testDirectSidechainParityAcrossTopologiesAndPatterns() {
     }
 }
 
-void testStagedSidechainParityAcrossTopologiesAndPatterns() {
-    const auto topologies = buildSidechainTopologies();
-    const std::vector<std::vector<int>> patterns{
-        {64},
-        {7, 19, 64},
-        {0, 1, 3, 17, 64, 0, 129, 512}
-    };
-
-    for (const auto& topology : topologies) {
-        for (const auto& pattern : patterns) {
-            MultiChannelSignal stereo{
-                seededWhiteNoise(800, 323U),
-                seededWhiteNoise(800, 324U)
-            };
-
-            dtcwpt::DTCWPTProcessor processor;
-            auto capture = std::make_unique<SnapshotBandProcessor>();
-            auto* captured = capture.get();
-            processor.setBandProcessor(std::move(capture));
-            processor.prepareToPlay(kSampleRate, 512, topology.config, 2);
-            runStream(processor, stereo, pattern, &stereo, SidechainRouting::staged);
-
-            expectIdenticalMainAndSidechain(captured->snapshots,
-                                            juce::String(topology.name) + " staged parity");
-        }
-    }
-}
-
 std::vector<double> makeDistinctChannel(int totalSamples, unsigned int seed,
                                         const std::vector<double>& tones, double phaseOffset,
                                         double chirpStart, double chirpEnd) {
@@ -330,39 +302,31 @@ void testDistinctMainAndSidechainMatchesReference() {
         {0, 1, 3, 17, 64, 0, 129, 512},
         {65, 128, 300, 1024, 1, 257}
     };
-    const std::vector<std::vector<int>> stagedPatterns{
-        {64},
-        {0, 1, 3, 7, 17, 64, 0, 31, 5, 23, 48}
-    };
     constexpr int totalSamples = 1500;
     const auto mainSignal = makeDistinctStereo(totalSamples, false);
     const auto sidechainSignal = makeDistinctStereo(totalSamples, true);
     expect(mainSignal[0] != sidechainSignal[0], "distinct main and sidechain left channels differ");
 
     for (const auto& topology : topologies) {
-        for (SidechainRouting routing : {SidechainRouting::direct, SidechainRouting::staged}) {
-            const auto& patterns = routing == SidechainRouting::direct ? directPatterns : stagedPatterns;
-            for (const auto& pattern : patterns) {
-                const juce::String label = juce::String(topology.name)
-                    + (routing == SidechainRouting::direct ? " direct distinct" : " staged distinct")
-                    + " pattern " + juce::String(pattern.front());
-                dtcwpt::DTCWPTProcessor processor;
-                auto capture = std::make_unique<SnapshotBandProcessor>();
-                auto* captured = capture.get();
-                processor.setBandProcessor(std::move(capture));
-                processor.prepareToPlay(kSampleRate, 64, topology.config, 2);
-                runStream(processor, mainSignal, pattern, &sidechainSignal, routing);
+        for (const auto& pattern : directPatterns) {
+            const juce::String label = juce::String(topology.name)
+                + " direct distinct pattern " + juce::String(pattern.front());
+            dtcwpt::DTCWPTProcessor processor;
+            auto capture = std::make_unique<SnapshotBandProcessor>();
+            auto* captured = capture.get();
+            processor.setBandProcessor(std::move(capture));
+            processor.prepareToPlay(kSampleRate, 64, topology.config, 2);
+            runStream(processor, mainSignal, pattern, &sidechainSignal, SidechainRouting::direct);
 
-                dtcwpt::DTCWPTProcessor reference;
-                auto referenceCapture = std::make_unique<SnapshotBandProcessor>();
-                auto* referenceCaptured = referenceCapture.get();
-                reference.setBandProcessor(std::move(referenceCapture));
-                reference.prepareToPlay(kSampleRate, 64, topology.config, 2);
-                runStream(reference, sidechainSignal, pattern);
+            dtcwpt::DTCWPTProcessor reference;
+            auto referenceCapture = std::make_unique<SnapshotBandProcessor>();
+            auto* referenceCaptured = referenceCapture.get();
+            reference.setBandProcessor(std::move(referenceCapture));
+            reference.prepareToPlay(kSampleRate, 64, topology.config, 2);
+            runStream(reference, sidechainSignal, pattern);
 
-                expectSidechainMatchesReferenceMain(captured->snapshots,
-                                                    referenceCaptured->snapshots, label);
-            }
+            expectSidechainMatchesReferenceMain(captured->snapshots,
+                                                referenceCaptured->snapshots, label);
         }
     }
 }
@@ -376,8 +340,8 @@ void testDistinctSidechainGapMatchesReference() {
     const std::vector<int> gapLengths{17, 13, 19, 79};
     const std::vector<int> resumedLengths{29, 64, 7, 51, 50, 3, 37};
 
-    for (SidechainRouting routing : {SidechainRouting::direct, SidechainRouting::staged}) {
-        const juce::String routeName = routing == SidechainRouting::direct ? "direct" : "staged";
+    {
+        const juce::String routeName = "direct";
         dtcwpt::DTCWPTProcessor processor;
         auto capture = std::make_unique<SnapshotBandProcessor>();
         auto* captured = capture.get();
@@ -394,11 +358,7 @@ void testDistinctSidechainGapMatchesReference() {
         auto processWithSidechainBlock = [&](int start, int length) {
             auto mainBuffer = makeBuffer(mainSignal, start, length);
             auto sidechainBuffer = makeBuffer(sidechainSignal, start, length);
-            if (routing == SidechainRouting::direct) {
-                processor.processBlock(mainBuffer, &sidechainBuffer);
-            } else {
-                processWithStagedSidechain(processor, mainBuffer, sidechainBuffer);
-            }
+            processor.processBlock(mainBuffer, &sidechainBuffer);
             auto referenceBuffer = makeBuffer(sidechainSignal, start, length);
             reference.processBlock(referenceBuffer);
             cursor += length;
@@ -418,10 +378,10 @@ void testDistinctSidechainGapMatchesReference() {
         }
         const std::size_t afterGapCount = captured->snapshots.size();
         expect(afterGapCount > beforeGapCount,
-               juce::String(routeName) + ": gap main-only callbacks occurred");
+               routeName + ": gap main-only callbacks occurred");
         for (std::size_t index = beforeGapCount; index < afterGapCount; ++index) {
             expect(!captured->snapshots[index].hasSidechain,
-                   juce::String(routeName) + ": gap callbacks report hasSidechain false");
+                   routeName + ": gap callbacks report hasSidechain false");
         }
         for (int length : resumedLengths) {
             processWithSidechainBlock(cursor, length);
@@ -429,7 +389,7 @@ void testDistinctSidechainGapMatchesReference() {
 
         expectSidechainMatchesReferenceMain(captured->snapshots,
                                             referenceCaptured->snapshots,
-                                            juce::String(routeName) + " gap resumption");
+                                            routeName + " gap resumption");
     }
 }
 
@@ -440,76 +400,72 @@ void testGapResynchronization() {
     };
 
     for (const auto& topology : topologies) {
-        for (bool directRouting : {true, false}) {
-            const auto mainLeft = seededWhiteNoise(1024, 601U);
-            const auto mainRight = seededWhiteNoise(1024, 602U);
-            const auto sideLeft = seededWhiteNoise(1024, 701U);
-            const auto sideRight = seededWhiteNoise(1024, 702U);
-            MultiChannelSignal mainSignal{mainLeft, mainRight};
-            MultiChannelSignal sidechainSignal{sideLeft, sideRight};
+        const auto mainLeft = seededWhiteNoise(1024, 601U);
+        const auto mainRight = seededWhiteNoise(1024, 602U);
+        const auto sideLeft = seededWhiteNoise(1024, 701U);
+        const auto sideRight = seededWhiteNoise(1024, 702U);
+        MultiChannelSignal mainSignal{mainLeft, mainRight};
+        MultiChannelSignal sidechainSignal{sideLeft, sideRight};
 
-            dtcwpt::DTCWPTProcessor processor;
-            auto capture = std::make_unique<SnapshotBandProcessor>();
-            auto* captured = capture.get();
-            processor.setBandProcessor(std::move(capture));
-            processor.prepareToPlay(kSampleRate, 128, topology.config, 2);
+        dtcwpt::DTCWPTProcessor processor;
+        auto capture = std::make_unique<SnapshotBandProcessor>();
+        auto* captured = capture.get();
+        processor.setBandProcessor(std::move(capture));
+        processor.prepareToPlay(kSampleRate, 128, topology.config, 2);
 
-            int cursor = 0;
-            auto processLengths = [&](const std::vector<int>& lengths, bool withSidechain) {
-                for (int length : lengths) {
-                    auto mainBuffer = makeBuffer(mainSignal, cursor, length);
-                    auto sidechainBuffer = makeBuffer(sidechainSignal, cursor, length);
-                    if (!withSidechain) {
-                        processor.processBlock(mainBuffer, nullptr);
-                    } else if (directRouting) {
-                        processor.processBlock(mainBuffer, &sidechainBuffer);
-                    } else {
-                        processWithStagedSidechain(processor, mainBuffer, sidechainBuffer);
-                    }
-                    cursor += length;
+        int cursor = 0;
+        auto processLengths = [&](const std::vector<int>& lengths, bool withSidechain) {
+            for (int length : lengths) {
+                auto mainBuffer = makeBuffer(mainSignal, cursor, length);
+                auto sidechainBuffer = makeBuffer(sidechainSignal, cursor, length);
+                if (!withSidechain) {
+                    processor.processBlock(mainBuffer, nullptr);
+                } else {
+                    processor.processBlock(mainBuffer, &sidechainBuffer);
                 }
-            };
+                cursor += length;
+            }
+        };
 
-            processLengths({64, 64}, true);
-            expect(!captured->snapshots.empty(), "pre-gap sidechain callbacks occurred");
-            for (const auto& snapshot : captured->snapshots) {
-                expect(snapshot.hasSidechain,
-                       juce::String(topology.name) + ": pre-gap sidechain active");
-                if (!snapshot.hasSidechain) {
-                    continue;
-                }
-                for (std::size_t channel = 0; channel < snapshot.main.size(); ++channel) {
-                    for (std::size_t band = 0; band < snapshot.main[channel].size(); ++band) {
-                        expect(snapshot.sidechain[channel][band].re.size() == snapshot.main[channel][band].re.size(),
-                               juce::String(topology.name) + ": pre-gap counts match");
-                    }
+        processLengths({64, 64}, true);
+        expect(!captured->snapshots.empty(), "pre-gap sidechain callbacks occurred");
+        for (const auto& snapshot : captured->snapshots) {
+            expect(snapshot.hasSidechain,
+                   juce::String(topology.name) + ": pre-gap sidechain active");
+            if (!snapshot.hasSidechain) {
+                continue;
+            }
+            for (std::size_t channel = 0; channel < snapshot.main.size(); ++channel) {
+                for (std::size_t band = 0; band < snapshot.main[channel].size(); ++band) {
+                    expect(snapshot.sidechain[channel][band].re.size() == snapshot.main[channel][band].re.size(),
+                           juce::String(topology.name) + ": pre-gap counts match");
                 }
             }
-
-            captured->snapshots.clear();
-            processLengths({4, 4, 5}, false);
-            expect(!captured->snapshots.empty(),
-                   juce::String(topology.name) + ": gap callbacks occurred");
-            for (const auto& snapshot : captured->snapshots) {
-                expect(!snapshot.hasSidechain,
-                       juce::String(topology.name) + ": gap blocks without sidechain report hasSidechain false");
-            }
-
-            captured->snapshots.clear();
-            processLengths({32, 17, 64, 5, 37, 64, 11, 48, 64}, true);
-            expect(!captured->snapshots.empty(), "resumed sidechain callbacks occurred");
-            double sidechainEnergy = 0.0;
-            expectCountsMatchMain(captured->snapshots,
-                                  juce::String(topology.name) + " resumed sidechain counts",
-                                  sidechainEnergy);
-            expect(sidechainEnergy > 0.0,
-                   juce::String(topology.name) + ": resumed sidechain bands contain signal");
-            bool allResumedHaveSidechain = true;
-            for (const auto& snapshot : captured->snapshots) {
-                allResumedHaveSidechain = allResumedHaveSidechain && snapshot.hasSidechain;
-            }
-            expect(allResumedHaveSidechain, "all resumed callbacks report hasSidechain true");
         }
+
+        captured->snapshots.clear();
+        processLengths({4, 4, 5}, false);
+        expect(!captured->snapshots.empty(),
+               juce::String(topology.name) + ": gap callbacks occurred");
+        for (const auto& snapshot : captured->snapshots) {
+            expect(!snapshot.hasSidechain,
+                   juce::String(topology.name) + ": gap blocks without sidechain report hasSidechain false");
+        }
+
+        captured->snapshots.clear();
+        processLengths({32, 17, 64, 5, 37, 64, 11, 48, 64}, true);
+        expect(!captured->snapshots.empty(), "resumed sidechain callbacks occurred");
+        double sidechainEnergy = 0.0;
+        expectCountsMatchMain(captured->snapshots,
+                              juce::String(topology.name) + " resumed sidechain counts",
+                              sidechainEnergy);
+        expect(sidechainEnergy > 0.0,
+               juce::String(topology.name) + ": resumed sidechain bands contain signal");
+        bool allResumedHaveSidechain = true;
+        for (const auto& snapshot : captured->snapshots) {
+            allResumedHaveSidechain = allResumedHaveSidechain && snapshot.hasSidechain;
+        }
+        expect(allResumedHaveSidechain, "all resumed callbacks report hasSidechain true");
     }
 
     {
@@ -552,7 +508,6 @@ void testGapResynchronization() {
 void processSingleBlock(dtcwpt::DTCWPTProcessor& processor,
                         const MultiChannelSignal& mainSignal,
                         const MultiChannelSignal* sidechainSignal,
-                        bool directRouting,
                         int mainLength,
                         int sidechainLength) {
     auto mainBuffer = makeBuffer(mainSignal, 0, mainLength);
@@ -561,18 +516,14 @@ void processSingleBlock(dtcwpt::DTCWPTProcessor& processor,
         return;
     }
     auto sidechainBuffer = makeBuffer(*sidechainSignal, 0, sidechainLength);
-    if (directRouting) {
-        processor.processBlock(mainBuffer, &sidechainBuffer);
-    } else {
-        processWithStagedSidechain(processor, mainBuffer, sidechainBuffer);
-    }
+    processor.processBlock(mainBuffer, &sidechainBuffer);
 }
 
 void testChannelCountAdaptationAndInvalidSidechain() {
     const auto config = makeTopology(fullPacketPaths(2), 2);
     constexpr int length = 256;
 
-    for (bool directRouting : {true, false}) {
+    {
         dtcwpt::DTCWPTProcessor processor;
         auto capture = std::make_unique<SnapshotBandProcessor>();
         auto* captured = capture.get();
@@ -586,10 +537,10 @@ void testChannelCountAdaptationAndInvalidSidechain() {
 
         captured->snapshots.clear();
         processor.reset();
-        processSingleBlock(processor, stereoMain, &monoSidechain, directRouting, 0, 0);
+        processSingleBlock(processor, stereoMain, &monoSidechain, 0, 0);
         expect(captured->snapshots.empty(),
                "zero-sample main and sidechain blocks produce no callbacks");
-        processSingleBlock(processor, stereoMain, &monoSidechain, directRouting, length, length);
+        processSingleBlock(processor, stereoMain, &monoSidechain, length, length);
         expect(!captured->snapshots.empty(),
                "valid sidechain block after zero-sample blocks processes cleanly");
         for (const auto& snapshot : captured->snapshots) {
@@ -598,7 +549,7 @@ void testChannelCountAdaptationAndInvalidSidechain() {
 
         captured->snapshots.clear();
         processor.reset();
-        processSingleBlock(processor, stereoMain, &monoSidechain, directRouting, length, length);
+        processSingleBlock(processor, stereoMain, &monoSidechain, length, length);
         expect(!captured->snapshots.empty(), "mono sidechain stereo processor callback");
         for (const auto& snapshot : captured->snapshots) {
             expect(snapshot.hasSidechain, "mono sidechain active");
@@ -627,7 +578,7 @@ void testChannelCountAdaptationAndInvalidSidechain() {
         const auto sc2 = seededWhiteNoise(length, 1003U);
         MultiChannelSignal stereoMain3{sc0, sc1};
         MultiChannelSignal sidechain3{sc0, sc1, sc2};
-        processSingleBlock(processor, stereoMain3, &sidechain3, directRouting, length, length);
+        processSingleBlock(processor, stereoMain3, &sidechain3, length, length);
         expect(!captured->snapshots.empty(), "3-channel sidechain stereo processor callback");
         for (const auto& snapshot : captured->snapshots) {
             expect(snapshot.hasSidechain, "3-channel sidechain active for stereo processor");
@@ -645,7 +596,7 @@ void testChannelCountAdaptationAndInvalidSidechain() {
         captured->snapshots.clear();
         processor.reset();
         MultiChannelSignal zeroChannelSidechain;
-        processSingleBlock(processor, stereoMain, &zeroChannelSidechain, directRouting, length, length);
+        processSingleBlock(processor, stereoMain, &zeroChannelSidechain, length, length);
         expect(!captured->snapshots.empty(), "zero-channel sidechain main still processed");
         for (const auto& snapshot : captured->snapshots) {
             expect(!snapshot.hasSidechain, "zero-channel sidechain disables hasSidechain");
@@ -653,7 +604,7 @@ void testChannelCountAdaptationAndInvalidSidechain() {
 
         captured->snapshots.clear();
         processor.reset();
-        processSingleBlock(processor, stereoMain, &monoSidechain, directRouting, 128, 64);
+        processSingleBlock(processor, stereoMain, &monoSidechain, 128, 64);
         expect(!captured->snapshots.empty(),
                "mismatched shorter sidechain main still processed");
         for (const auto& snapshot : captured->snapshots) {
@@ -662,7 +613,7 @@ void testChannelCountAdaptationAndInvalidSidechain() {
 
         captured->snapshots.clear();
         processor.reset();
-        processSingleBlock(processor, stereoMain, &sidechain3, directRouting, 128, 200);
+        processSingleBlock(processor, stereoMain, &sidechain3, 128, 200);
         expect(!captured->snapshots.empty(),
                "mismatched longer sidechain main still processed");
         for (const auto& snapshot : captured->snapshots) {
@@ -670,7 +621,7 @@ void testChannelCountAdaptationAndInvalidSidechain() {
         }
 
         captured->snapshots.clear();
-        processSingleBlock(processor, stereoMain, &monoSidechain, directRouting, length, length);
+        processSingleBlock(processor, stereoMain, &monoSidechain, length, length);
         expect(!captured->snapshots.empty(), "valid sidechain after mismatches is processed");
         for (const auto& snapshot : captured->snapshots) {
             expect(snapshot.hasSidechain, "valid sidechain re-enables hasSidechain");
@@ -689,10 +640,10 @@ void testChannelCountAdaptationAndInvalidSidechain() {
         juce::AudioBuffer<double> oversizedSidechain(2, 128);
         oversizedSidechain.clear();
         auto mainBuffer = makeBuffer(stereo, 0, 64);
-        processWithStagedSidechain(processor, mainBuffer, oversizedSidechain);
-        expect(!captured->snapshots.empty(), "staged oversized sidechain main still processed");
+        processor.processBlock(mainBuffer, &oversizedSidechain);
+        expect(!captured->snapshots.empty(), "oversized sidechain main still processed");
         for (const auto& snapshot : captured->snapshots) {
-            expect(!snapshot.hasSidechain, "staged oversized sidechain is ignored safely");
+            expect(!snapshot.hasSidechain, "mismatched oversized sidechain is ignored safely");
         }
     }
 }
@@ -709,9 +660,6 @@ public:
         dtcwpt_test::activeUnitTest() = this;
         beginTest("Direct sidechain keeps identical stereo main and sidechain bands");
         testDirectSidechainParityAcrossTopologiesAndPatterns();
-
-        beginTest("Two-step sidechain keeps identical stereo main and sidechain bands");
-        testStagedSidechainParityAcrossTopologiesAndPatterns();
 
         beginTest("Distinct main and sidechain bands match independent reference");
         testDistinctMainAndSidechainMatchesReference();

@@ -236,11 +236,7 @@ StreamRunResult runStream(dtcwpt::DTCWPTProcessor& processor,
             juce::AudioBuffer<double> emptyMain(mainChannels, 0);
             if (useSidechain) {
                 juce::AudioBuffer<double> emptySidechain(sidechainChannels, 0);
-                if (routing == SidechainRouting::direct) {
-                    processor.processBlock(emptyMain, &emptySidechain);
-                } else {
-                    processWithStagedSidechain(processor, emptyMain, emptySidechain);
-                }
+                processor.processBlock(emptyMain, &emptySidechain);
             } else {
                 processor.processBlock(emptyMain);
             }
@@ -276,11 +272,7 @@ StreamRunResult runStream(dtcwpt::DTCWPTProcessor& processor,
                     }
                 }
             }
-            if (routing == SidechainRouting::direct) {
-                processor.processBlock(mainBuffer, &sidechainBuffer);
-            } else {
-                processWithStagedSidechain(processor, mainBuffer, sidechainBuffer);
-            }
+            processor.processBlock(mainBuffer, &sidechainBuffer);
         } else {
             processor.processBlock(mainBuffer);
         }

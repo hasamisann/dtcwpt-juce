@@ -9,35 +9,32 @@
 
 namespace dtcwpt_test {
 
-const std::vector<std::string>& pathsOf(const TopologySpec& config) noexcept {
-    return config.destinations;
+std::vector<std::string> pathsOf(const TopologySpec& config) {
+    return config.paths();
 }
 
 TopologySpec makeRawTopology(std::vector<std::string> paths, int maxDepth) {
-    TopologySpec config;
-    config.destinations = std::move(paths);
-    config.maxDepth = maxDepth;
-    return config;
-}
-
-void processWithStagedSidechain(dtcwpt::DTCWPTProcessor& processor,
-                                juce::AudioBuffer<double>& mainBuffer,
-                                juce::AudioBuffer<double>& sidechainBuffer) {
-    processor.processSidechain(sidechainBuffer);
-    processor.processBlock(mainBuffer);
+    return dtcwpt::Topology::fromPaths(paths, maxDepth);
 }
 
 void BandMetadataBinding::bind(dtcwpt::BandData& data, const std::vector<std::string>& paths) {
-    legacyIds.clear();
-    legacyIds.reserve(paths.size());
+    descriptors.clear();
+    descriptors.reserve(paths.size());
     for (const auto& path : paths) {
-        int id = 1;
-        for (char character : path) {
-            id = (character == 'L') ? (id * 2) : (id * 2 + 1);
-        }
-        legacyIds.push_back(id);
+        dtcwpt::BandDescriptor descriptor;
+        descriptor.path = path;
+        descriptor.depth = static_cast<int>(path.size());
+        descriptor.stride = 1 << descriptor.depth;
+        descriptor.frequencyRange = dtcwpt::getNormalizedFrequencyRange(path);
+        descriptor.frequencyOrderIndex = dtcwpt::getFrequencyOrderIndex(path);
+        descriptor.isLowestFrequencyBand = descriptor.frequencyOrderIndex == 0;
+        const std::uint64_t highestIndex = descriptor.depth == 0
+            ? 0
+            : (std::uint64_t{1} << descriptor.depth) - 1;
+        descriptor.isHighestFrequencyBand = descriptor.frequencyOrderIndex == highestIndex;
+        descriptors.push_back(std::move(descriptor));
     }
-    data.destinationIds = &legacyIds;
+    data.descriptors = descriptors;
 }
 
 TopologySpec makeTopology(std::vector<std::string> paths, int maxDepth) {

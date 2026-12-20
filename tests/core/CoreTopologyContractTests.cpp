@@ -1,11 +1,14 @@
 #include "../util/TopologyFixtures.h"
 
 #include <dtcwpt/dtcwpt_processor.h>
+#include <dtcwpt/dtcwpt_topology.h>
 
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <functional>
-#include <stdexcept>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -20,6 +23,9 @@ public:
     void runTest() override {
         beginTest("complete leaf set oracle rejects single-branch and incomplete sets");
         testCompleteLeafSetOracle();
+
+        beginTest("Topology value object exposes dense immutable descriptors and factories");
+        testTopologyValueObject();
 
         beginTest("accepts valid complete binary leaf sets");
         testAcceptsValidCompleteLeafSets();
@@ -79,8 +85,180 @@ private:
                      label + ": destination range count should match leaf count");
     }
 
+    void testTopologyValueObject() {
+        expectEquals(dtcwpt::Topology::kMaxDepth, 12, "Topology kMaxDepth is 12");
+
+        const dtcwpt::Topology empty;
+        expect(empty.empty(), "default Topology is empty");
+        expectEquals(empty.numBands(), 0, "empty Topology band count");
+        expectEquals(empty.numInternalNodes(), 0, "empty Topology internal node count");
+        expectEquals(empty.maxDepth(), 0, "empty Topology max depth");
+        expect(empty.paths().empty(), "empty Topology has no paths");
+
+        const auto fullTwo = dtcwpt::Topology::fullPacket(2);
+        expect(fullTwo == dtcwpt::Topology::fromPaths(fullPacketPaths(2)),
+               "fullPacket matches fromPaths full packet fixture");
+        expect(fullTwo == dtcwpt::Topology::fromPaths({"LL", "LH", "HL", "HH"}),
+               "fullPacket matches natural path order");
+        expectEquals(fullTwo.numBands(), 4, "depth-2 full packet band count");
+        expectEquals(fullTwo.numInternalNodes(), 3, "depth-2 full packet internal count");
+        expectEquals(fullTwo.maxDepth(), 2, "depth-2 full packet max depth");
+
+        const auto dwtThree = dtcwpt::Topology::waveletTree(3);
+        expect(dwtThree == dtcwpt::Topology::fromPaths(waveletTreePaths(3)),
+               "waveletTree matches fromPaths wavelet tree fixture");
+        expect(dwtThree.paths() == std::vector<std::string>{"LLL", "LLH", "LH", "H"},
+               "waveletTree depth-3 path order");
+        expect(!(dtcwpt::Topology::fromPaths({"L", "H"}) == dtcwpt::Topology::fromPaths({"H", "L"})),
+               "Topology equality distinguishes destination order");
+
+        const auto shuffledDepthThree = shuffledPaths(fullPacketPaths(3), 77U);
+        const auto shuffledTopology = dtcwpt::Topology::fromPaths(shuffledDepthThree);
+        expect(shuffledTopology.paths() == shuffledDepthThree,
+               "fromPaths preserves caller-supplied destination order");
+        expectEquals(shuffledTopology.numBands(), 8, "depth-3 shuffled band count");
+        expectEquals(shuffledTopology.numInternalNodes(), 7, "depth-3 shuffled internal count");
+        expectEquals(shuffledTopology.maxDepth(), 3, "depth-3 shuffled max depth");
+
+        for (const auto& band : shuffledTopology.bands()) {
+            const auto expectedDepth = static_cast<int>(band.path.size());
+            expectEquals(band.depth, expectedDepth, "BandDescriptor depth matches path length");
+            expectEquals(band.stride, 1 << expectedDepth, "BandDescriptor stride matches depth");
+            expect(band.frequencyRange == dtcwpt::getNormalizedFrequencyRange(band.path),
+                   "BandDescriptor frequency range matches path mapping");
+            expectEquals(band.frequencyOrderIndex, dtcwpt::getFrequencyOrderIndex(band.path),
+                         "BandDescriptor frequency order index matches path mapping");
+            expect(band.isLowestFrequencyBand == (band.frequencyOrderIndex == 0),
+                   "BandDescriptor lowest flag matches frequency order index zero");
+            const auto highestIndex = (std::uint64_t{1} << expectedDepth) - 1;
+            expect(band.isHighestFrequencyBand == (band.frequencyOrderIndex == highestIndex),
+                   "BandDescriptor highest flag matches highest frequency order index");
+        }
+        const auto& depthTwoBands = fullTwo.bands();
+        expect(depthTwoBands[0].path == "LL" && depthTwoBands[0].isLowestFrequencyBand
+                   && !depthTwoBands[0].isHighestFrequencyBand,
+               "LL descriptor flags");
+        expectWithinAbsoluteError(depthTwoBands[0].frequencyRange.lo, 0.0, 1.0e-15,
+                                  "LL lower edge");
+        expectWithinAbsoluteError(depthTwoBands[0].frequencyRange.hi, 0.25, 1.0e-15,
+                                  "LL upper edge");
+        const auto hlIterator = std::find_if(depthTwoBands.begin(), depthTwoBands.end(),
+                                             [](const dtcwpt::BandDescriptor& band) {
+                                                 return band.path == "HL";
+                                             });
+        const auto hlIndex = static_cast<std::size_t>(hlIterator - depthTwoBands.begin());
+        expect(hlIndex < depthTwoBands.size(), "HL descriptor present");
+        if (hlIndex < depthTwoBands.size()) {
+            expect(depthTwoBands[hlIndex].isHighestFrequencyBand,
+                   "HL descriptor is highest frequency band");
+            expect(!depthTwoBands[hlIndex].isLowestFrequencyBand,
+                   "HL descriptor is not lowest frequency band");
+            expectEquals(depthTwoBands[hlIndex].frequencyOrderIndex, std::uint64_t{3},
+                         "HL descriptor frequency order index");
+            expectWithinAbsoluteError(depthTwoBands[hlIndex].frequencyRange.lo, 0.75, 1.0e-15,
+                                      "HL lower edge");
+            expectWithinAbsoluteError(depthTwoBands[hlIndex].frequencyRange.hi, 1.0, 1.0e-15,
+                                      "HL upper edge");
+        }
+
+        const auto mixed = dtcwpt::Topology::fromPaths(asymmetricMixedPaths());
+        expectEquals(mixed.numBands(), 9, "asymmetric mixed band count");
+        expectEquals(mixed.numInternalNodes(), 8, "asymmetric mixed internal count");
+        const auto nodes = mixed.internalNodes();
+        expect(!nodes.empty(), "asymmetric mixed has internal nodes");
+        if (!nodes.empty()) {
+            expectEquals(nodes[0].depth, 0, "root internal node depth");
+            expect(nodes[0].branch == dtcwpt::BranchKind::root, "root internal node branch");
+            expectEquals(nodes[0].parentIndex, -1, "root internal node parent index");
+        }
+        for (std::size_t index = 0; index < nodes.size(); ++index) {
+            const auto& node = nodes[index];
+            if (index > 0) {
+                expect(node.branch == dtcwpt::BranchKind::lowChild
+                           || node.branch == dtcwpt::BranchKind::highChild,
+                       "non-root internal branch is lowChild or highChild");
+                expect(node.parentIndex >= 0 && node.parentIndex < static_cast<int>(index),
+                       "non-root internal parent precedes child");
+                expectEquals(nodes[static_cast<std::size_t>(node.parentIndex)].depth + 1,
+                             node.depth, "internal child depth follows parent depth");
+            }
+            if (node.lowIsLeaf) {
+                expect(node.lowChildIndex >= 0 && node.lowChildIndex < mixed.numBands(),
+                       "low leaf link indexes bands");
+                if (node.lowChildIndex >= 0 && node.lowChildIndex < mixed.numBands()) {
+                    expectEquals(mixed.bands()[static_cast<std::size_t>(node.lowChildIndex)].depth,
+                                 node.depth + 1, "low leaf descriptor depth");
+                }
+            } else {
+                expect(node.lowChildIndex > static_cast<int>(index)
+                           && node.lowChildIndex < mixed.numInternalNodes(),
+                       "low internal link indexes later internal nodes");
+                if (node.lowChildIndex > static_cast<int>(index)
+                    && node.lowChildIndex < mixed.numInternalNodes()) {
+                    const auto& child = nodes[static_cast<std::size_t>(node.lowChildIndex)];
+                    expectEquals(child.parentIndex, static_cast<int>(index),
+                                 "low internal child parent index");
+                    expect(child.branch == dtcwpt::BranchKind::lowChild,
+                           "low internal child branch");
+                    expectEquals(child.depth, node.depth + 1, "low internal child depth");
+                }
+            }
+            if (node.highIsLeaf) {
+                expect(node.highChildIndex >= 0 && node.highChildIndex < mixed.numBands(),
+                       "high leaf link indexes bands");
+                if (node.highChildIndex >= 0 && node.highChildIndex < mixed.numBands()) {
+                    expectEquals(mixed.bands()[static_cast<std::size_t>(node.highChildIndex)].depth,
+                                 node.depth + 1, "high leaf descriptor depth");
+                }
+            } else {
+                expect(node.highChildIndex > static_cast<int>(index)
+                           && node.highChildIndex < mixed.numInternalNodes(),
+                       "high internal link indexes later internal nodes");
+                if (node.highChildIndex > static_cast<int>(index)
+                    && node.highChildIndex < mixed.numInternalNodes()) {
+                    const auto& child = nodes[static_cast<std::size_t>(node.highChildIndex)];
+                    expectEquals(child.parentIndex, static_cast<int>(index),
+                                 "high internal child parent index");
+                    expect(child.branch == dtcwpt::BranchKind::highChild,
+                           "high internal child branch");
+                    expectEquals(child.depth, node.depth + 1, "high internal child depth");
+                }
+            }
+        }
+
+        const auto tryValid = dtcwpt::Topology::tryFromPaths(fullPacketPaths(2));
+        expect(tryValid.has_value(), "tryFromPaths accepts valid complete leaf set");
+        if (tryValid.has_value()) {
+            expect(*tryValid == fullTwo, "tryFromPaths value equals fromPaths value");
+        }
+        expect(!dtcwpt::Topology::tryFromPaths(std::vector<std::string>{"L"}).has_value(),
+               "tryFromPaths rejects incomplete leaf set");
+        expect(!dtcwpt::Topology::tryFromPaths(std::vector<std::string>{}).has_value(),
+               "tryFromPaths rejects empty leaf set");
+        expect(!dtcwpt::Topology::tryFromPaths(std::vector<std::string>{"L", "L"}).has_value(),
+               "tryFromPaths rejects duplicate leaf");
+        expect(!dtcwpt::Topology::tryFromPaths(std::vector<std::string>{"L", "H"}, 0).has_value(),
+               "tryFromPaths rejects maxDepth zero");
+        expect(!dtcwpt::Topology::tryFromPaths(std::vector<std::string>{"L", "H"}, 13).has_value(),
+               "tryFromPaths rejects maxDepth above kMaxDepth");
+
+        expectInvalidArgument([]() {
+            (void) dtcwpt::Topology::fullPacket(0);
+        }, "fullPacket depth zero");
+        expectInvalidArgument([]() {
+            (void) dtcwpt::Topology::fullPacket(13);
+        }, "fullPacket depth above kMaxDepth");
+        expectInvalidArgument([]() {
+            (void) dtcwpt::Topology::waveletTree(0);
+        }, "waveletTree depth zero");
+        expectInvalidArgument([]() {
+            (void) dtcwpt::Topology::waveletTree(13);
+        }, "waveletTree depth above kMaxDepth");
+    }
+
     void testAcceptsValidCompleteLeafSets() {
         expectAccepted({"L", "H"}, 1, 1, "depth-1 full packet");
+        expectAccepted({"L", "H"}, 1, 3, "depth-1 three channels");
         expectEquals(static_cast<int>(fullPacketPaths(12).size()), 4096,
                      "depth-12 full packet has 4096 leaves");
 
@@ -219,6 +397,22 @@ private:
             processor.prepareToPlay(-48000.0, 64, makeTopology(validPaths, 12), 1);
         }, "negative sampleRate");
 
+        const double notANumber = std::numeric_limits<double>::quiet_NaN();
+        const double positiveInfinity = std::numeric_limits<double>::infinity();
+        const double negativeInfinity = -std::numeric_limits<double>::infinity();
+        expectInvalidArgument([&]() {
+            dtcwpt::DTCWPTProcessor processor;
+            processor.prepareToPlay(notANumber, 64, makeTopology(validPaths, 12), 1);
+        }, "NaN sampleRate");
+        expectInvalidArgument([&]() {
+            dtcwpt::DTCWPTProcessor processor;
+            processor.prepareToPlay(positiveInfinity, 64, makeTopology(validPaths, 12), 1);
+        }, "positive infinite sampleRate");
+        expectInvalidArgument([&]() {
+            dtcwpt::DTCWPTProcessor processor;
+            processor.prepareToPlay(negativeInfinity, 64, makeTopology(validPaths, 12), 1);
+        }, "negative infinite sampleRate");
+
         expectInvalidArgument([&]() {
             dtcwpt::DTCWPTProcessor processor;
             processor.prepareToPlay(kSampleRate, 0, makeTopology(validPaths, 12), 1);
@@ -236,13 +430,13 @@ private:
 
         expectInvalidArgument([&]() {
             dtcwpt::DTCWPTProcessor processor;
-            processor.prepareToPlay(kSampleRate, 64, makeTopology(validPaths, 12), 3);
-        }, "channelNum 3");
+            processor.prepareToPlay(kSampleRate, 64, makeTopology(validPaths, 12), -1);
+        }, "channelNum -1");
 
         expectInvalidArgument([&]() {
             dtcwpt::DTCWPTProcessor processor;
-            processor.prepareToPlay(kSampleRate, 64, makeTopology(validPaths, 12), -1);
-        }, "channelNum -1");
+            processor.prepareToPlay(kSampleRate, 64, dtcwpt::Topology{}, 1);
+        }, "empty Topology");
     }
 };
 

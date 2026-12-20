@@ -487,10 +487,10 @@ void testRegistrationLifecycle() {
         processor.setBandProcessor(std::move(second));
         runStream(processor, input, {blockSize});
         const std::vector<std::string> expectedEvents{
-            "B:reset", "B:prepare", "B:processAllBands"
+            "B:prepare", "B:reset", "B:processAllBands"
         };
         expect(events == expectedEvents,
-               "prepared BandProcessor swap runs reset, prepare then processAllBands on B only");
+               "prepared BandProcessor swap runs prepare, reset then processAllBands on B only");
         bool sawA = false;
         for (const auto& event : events) {
             sawA = sawA || event.rfind("A:", 0) == 0;
@@ -543,6 +543,25 @@ void expectComplexRoundTrip(const std::vector<ComplexCase>& cases) {
                                   "phase-aliased magnitude conversion");
         expectWithinAbsoluteError(phaseAliasedIm[index], phase[index], 1.0e-12,
                                   "phase-aliased phase conversion");
+    }
+
+    std::vector<double> fullyAliasedRe = re;
+    std::vector<double> fullyAliasedIm = im;
+    dtcwpt::complexToMagPhase(fullyAliasedRe.data(), fullyAliasedIm.data(),
+                              fullyAliasedRe.data(), fullyAliasedIm.data(), count);
+    for (std::size_t index = 0; index < count; ++index) {
+        expect(juce::exactlyEqual(fullyAliasedRe[index], mag[index]),
+               "fully in-place complexToMagPhase magnitude matches out-of-place");
+        expect(juce::exactlyEqual(fullyAliasedIm[index], phase[index]),
+               "fully in-place complexToMagPhase phase matches out-of-place");
+    }
+    dtcwpt::magPhaseToComplex(fullyAliasedRe.data(), fullyAliasedIm.data(),
+                              fullyAliasedRe.data(), fullyAliasedIm.data(), count);
+    for (std::size_t index = 0; index < count; ++index) {
+        expect(juce::exactlyEqual(fullyAliasedRe[index], backRe[index]),
+               "fully in-place round trip real matches out-of-place");
+        expect(juce::exactlyEqual(fullyAliasedIm[index], backIm[index]),
+               "fully in-place round trip imaginary matches out-of-place");
     }
 
     std::vector<double> inPlaceMag = mag;

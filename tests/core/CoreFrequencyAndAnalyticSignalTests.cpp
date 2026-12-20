@@ -723,7 +723,7 @@ void testAnalyticShiftInvarianceAndEnvelopeSmoothness() {
     expect(targetIndex >= 0 && targetIndex < static_cast<int>(paths.size()), "target band present");
     const auto range = dtcwpt::getNormalizedFrequencyRange(targetPath);
     const double frequency = 0.5 * (range.lo + range.hi) * kSampleRate * 0.5;
-    constexpr int toneSamples = 8192;
+    constexpr int toneSamples = 4096 * 2;
 
     dtcwpt::DTCWPTProcessor processor;
     auto capture = std::make_unique<TargetBandCapture>();

@@ -12,8 +12,7 @@ using MultiChannelSignal = std::vector<std::vector<double>>;
 
 enum class SidechainRouting {
     none,
-    direct,
-    staged
+    direct
 };
 
 struct PeakSample {

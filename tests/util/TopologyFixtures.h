@@ -2,6 +2,7 @@
 
 #include <dtcwpt/dtcwpt_band_processor.h>
 #include <dtcwpt/dtcwpt_processor.h>
+#include <dtcwpt/dtcwpt_topology.h>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -10,13 +11,10 @@
 
 namespace dtcwpt_test {
 
-using TopologySpec = dtcwpt::TopologyConfig;
+using TopologySpec = dtcwpt::Topology;
 
-const std::vector<std::string>& pathsOf(const TopologySpec& config) noexcept;
+std::vector<std::string> pathsOf(const TopologySpec& config);
 TopologySpec makeRawTopology(std::vector<std::string> paths, int maxDepth = 12);
-void processWithStagedSidechain(dtcwpt::DTCWPTProcessor& processor,
-                                juce::AudioBuffer<double>& mainBuffer,
-                                juce::AudioBuffer<double>& sidechainBuffer);
 
 struct NamedTopology {
     std::string name;
@@ -24,7 +22,7 @@ struct NamedTopology {
 };
 
 struct BandMetadataBinding {
-    std::vector<int> legacyIds;
+    std::vector<dtcwpt::BandDescriptor> descriptors;
     void bind(dtcwpt::BandData& data, const std::vector<std::string>& paths);
 };
 

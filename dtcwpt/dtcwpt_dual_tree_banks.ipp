@@ -1,0 +1,347 @@
+#include "dtcwpt_dual_tree_banks.h"
+
+#include <algorithm>
+#include <bit>
+#include <cassert>
+
+namespace dtcwpt {
+
+void DualTreeAnalysisBank::prepare(const Topology& topology, int maxBlockSize, int channelNum,
+                                   std::span<const int> leafSubbandDelays) {
+    const auto internalNodes = topology.internalNodes();
+    const auto bands = topology.bands();
+    const std::size_t numInternal = internalNodes.size();
+    const std::size_t numBands = bands.size();
+
+    links_.clear();
+    channels_.clear();
+    worklist_.clear();
+
+    if (numInternal == 0 || numBands == 0 || channelNum <= 0 || maxBlockSize <= 0) {
+        return;
+    }
+
+    links_.assign(internalNodes.begin(), internalNodes.end());
+    worklist_.resize(numInternal);
+    channels_.resize(static_cast<std::size_t>(channelNum));
+
+    for (int channel = 0; channel < channelNum; ++channel) {
+        auto& storage = channels_[static_cast<std::size_t>(channel)];
+        storage.reNodes.reserve(numInternal);
+        storage.imNodes.reserve(numInternal);
+        for (const auto& node : links_) {
+            storage.reNodes.emplace_back(filterCoefficientsForBranch(node.branch, false));
+            storage.imNodes.emplace_back(filterCoefficientsForBranch(node.branch, true));
+        }
+
+        storage.reDelays.reserve(numBands);
+        storage.imDelays.reserve(numBands);
+        storage.reSubbands.resize(numBands);
+        storage.imSubbands.resize(numBands);
+        storage.reCursors.assign(numBands, 0);
+        storage.imCursors.assign(numBands, 0);
+
+        for (std::size_t band = 0; band < numBands; ++band) {
+            const auto stride = static_cast<std::size_t>(bands[band].stride);
+            const auto maxSamplesForBand = static_cast<int>(
+                (static_cast<std::size_t>(maxBlockSize) + stride - 1) / stride + 1);
+            const int subbandDelay = band < leafSubbandDelays.size()
+                ? leafSubbandDelays[band]
+                : 0;
+            storage.reDelays.emplace_back(subbandDelay, maxSamplesForBand);
+            storage.imDelays.emplace_back(subbandDelay, maxSamplesForBand);
+            storage.reSubbands[band].assign(static_cast<std::size_t>(maxSamplesForBand), 0.0);
+            storage.imSubbands[band].assign(static_cast<std::size_t>(maxSamplesForBand), 0.0);
+        }
+    }
+}
+
+void DualTreeAnalysisBank::runTree(std::vector<AnalysisNode>& nodes,
+                                   std::vector<std::vector<double>>& subbands,
+                                   std::vector<std::size_t>& cursors,
+                                   const double* input,
+                                   std::size_t numSamples) noexcept {
+    if (links_.empty() || worklist_.empty()) {
+        return;
+    }
+
+    for (std::size_t sample = 0; sample < numSamples; ++sample) {
+        std::size_t head = 0;
+        std::size_t tail = 0;
+        worklist_[tail++] = DenseWorkItem{0, input[sample]};
+
+        while (head < tail) {
+            const DenseWorkItem item = worklist_[head++];
+            AnalysisChildOutputs outputs{};
+            const auto internalIndex = static_cast<std::size_t>(item.internalIndex);
+            const bool emitted = nodes[internalIndex].processArrival(item.value, outputs);
+            if (!emitted) {
+                continue;
+            }
+
+            const auto& node = links_[internalIndex];
+            if (node.lowIsLeaf) {
+                const auto band = static_cast<std::size_t>(node.lowChildIndex);
+                const std::size_t cursor = cursors[band];
+                assert(cursor < subbands[band].size());
+                subbands[band][cursor] = outputs.low;
+                cursors[band] = cursor + 1;
+            } else {
+                assert(tail < worklist_.size());
+                worklist_[tail++] = DenseWorkItem{node.lowChildIndex, outputs.low};
+            }
+
+            if (node.highIsLeaf) {
+                const auto band = static_cast<std::size_t>(node.highChildIndex);
+                const std::size_t cursor = cursors[band];
+                assert(cursor < subbands[band].size());
+                subbands[band][cursor] = outputs.high;
+                cursors[band] = cursor + 1;
+            } else {
+                assert(tail < worklist_.size());
+                worklist_[tail++] = DenseWorkItem{node.highChildIndex, outputs.high};
+            }
+        }
+    }
+}
+
+void DualTreeAnalysisBank::processChannel(int channel, const double* input,
+                                          std::size_t numSamples) noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())) {
+        return;
+    }
+    auto& storage = channels_[static_cast<std::size_t>(channel)];
+    std::fill(storage.reCursors.begin(), storage.reCursors.end(), 0);
+    std::fill(storage.imCursors.begin(), storage.imCursors.end(), 0);
+
+    runTree(storage.reNodes, storage.reSubbands, storage.reCursors, input, numSamples);
+    runTree(storage.imNodes, storage.imSubbands, storage.imCursors, input, numSamples);
+
+    const std::size_t numBands = storage.reCursors.size();
+    for (std::size_t band = 0; band < numBands; ++band) {
+        const std::size_t reLength = storage.reCursors[band];
+        if (reLength > 0) {
+            storage.reDelays[band].processInPlace(
+                std::span<double>(storage.reSubbands[band].data(), reLength));
+        }
+        const std::size_t imLength = storage.imCursors[band];
+        if (imLength > 0) {
+            storage.imDelays[band].processInPlace(
+                std::span<double>(storage.imSubbands[band].data(), imLength));
+        }
+    }
+}
+
+void DualTreeAnalysisBank::alignPhaseToStreamPosition(std::uint64_t streamPos) noexcept {
+    for (auto& storage : channels_) {
+        for (std::size_t index = 0; index < links_.size(); ++index) {
+            const std::uint64_t unit = std::uint64_t{1}
+                << static_cast<unsigned>(links_[index].depth);
+            const std::uint64_t arrivals = (streamPos + unit - 1) / unit;
+            const bool skipNextArrival = (arrivals & 1U) != 0U;
+            storage.reNodes[index].setParity(skipNextArrival);
+            storage.imNodes[index].setParity(skipNextArrival);
+        }
+    }
+}
+
+void DualTreeAnalysisBank::reset() noexcept {
+    for (auto& storage : channels_) {
+        for (auto& node : storage.reNodes) {
+            node.reset();
+        }
+        for (auto& node : storage.imNodes) {
+            node.reset();
+        }
+        for (auto& delay : storage.reDelays) {
+            delay.reset();
+        }
+        for (auto& delay : storage.imDelays) {
+            delay.reset();
+        }
+        for (auto& band : storage.reSubbands) {
+            std::fill(band.begin(), band.end(), 0.0);
+        }
+        for (auto& band : storage.imSubbands) {
+            std::fill(band.begin(), band.end(), 0.0);
+        }
+        std::fill(storage.reCursors.begin(), storage.reCursors.end(), 0);
+        std::fill(storage.imCursors.begin(), storage.imCursors.end(), 0);
+    }
+}
+
+std::size_t DualTreeAnalysisBank::bandSampleCount(int channel, int band) const noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())) {
+        return 0;
+    }
+    const auto& cursors = channels_[static_cast<std::size_t>(channel)].reCursors;
+    if (band < 0 || band >= static_cast<int>(cursors.size())) {
+        return 0;
+    }
+    return cursors[static_cast<std::size_t>(band)];
+}
+
+double* DualTreeAnalysisBank::realBandData(int channel, int band) noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())) {
+        return nullptr;
+    }
+    auto& subbands = channels_[static_cast<std::size_t>(channel)].reSubbands;
+    if (band < 0 || band >= static_cast<int>(subbands.size())) {
+        return nullptr;
+    }
+    return subbands[static_cast<std::size_t>(band)].data();
+}
+
+double* DualTreeAnalysisBank::imagBandData(int channel, int band) noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())) {
+        return nullptr;
+    }
+    auto& subbands = channels_[static_cast<std::size_t>(channel)].imSubbands;
+    if (band < 0 || band >= static_cast<int>(subbands.size())) {
+        return nullptr;
+    }
+    return subbands[static_cast<std::size_t>(band)].data();
+}
+
+const double* DualTreeAnalysisBank::realBandData(int channel, int band) const noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())) {
+        return nullptr;
+    }
+    const auto& subbands = channels_[static_cast<std::size_t>(channel)].reSubbands;
+    if (band < 0 || band >= static_cast<int>(subbands.size())) {
+        return nullptr;
+    }
+    return subbands[static_cast<std::size_t>(band)].data();
+}
+
+const double* DualTreeAnalysisBank::imagBandData(int channel, int band) const noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())) {
+        return nullptr;
+    }
+    const auto& subbands = channels_[static_cast<std::size_t>(channel)].imSubbands;
+    if (band < 0 || band >= static_cast<int>(subbands.size())) {
+        return nullptr;
+    }
+    return subbands[static_cast<std::size_t>(band)].data();
+}
+
+void DualTreeSynthesisBank::prepare(const Topology& topology, int channelNum) {
+    const auto internalNodes = topology.internalNodes();
+    const std::size_t numInternal = internalNodes.size();
+    const std::size_t numBands = static_cast<std::size_t>(topology.numBands());
+
+    levelPlans_.clear();
+    channels_.clear();
+    maxSynthesisLevel_ = 0;
+
+    if (numInternal == 0 || numBands == 0 || channelNum <= 0) {
+        return;
+    }
+
+    for (const auto& node : internalNodes) {
+        maxSynthesisLevel_ = std::max(maxSynthesisLevel_, node.depth);
+    }
+    levelPlans_.resize(static_cast<std::size_t>(maxSynthesisLevel_) + 1);
+    for (std::size_t index = 0; index < numInternal; ++index) {
+        const auto& node = internalNodes[index];
+        SynthesisTickPlan plan;
+        plan.internalIndex = static_cast<int>(index);
+        plan.lowChildIndex = node.lowChildIndex;
+        plan.highChildIndex = node.highChildIndex;
+        plan.lowIsLeaf = node.lowIsLeaf;
+        plan.highIsLeaf = node.highIsLeaf;
+        levelPlans_[static_cast<std::size_t>(node.depth)].push_back(plan);
+    }
+
+    channels_.resize(static_cast<std::size_t>(channelNum));
+    for (int channel = 0; channel < channelNum; ++channel) {
+        auto& storage = channels_[static_cast<std::size_t>(channel)];
+        storage.reNodes.reserve(numInternal);
+        storage.imNodes.reserve(numInternal);
+        for (const auto& node : internalNodes) {
+            storage.reNodes.emplace_back(filterCoefficientsForBranch(node.branch, false));
+            storage.imNodes.emplace_back(filterCoefficientsForBranch(node.branch, true));
+        }
+        storage.reNodeOutput.assign(numInternal, 0.0);
+        storage.imNodeOutput.assign(numInternal, 0.0);
+        storage.leafReadCursors.assign(numBands, 0);
+    }
+}
+
+void DualTreeSynthesisBank::processChannelAndAverage(int channel,
+                                                     const DualTreeAnalysisBank& mainBank,
+                                                     double* output,
+                                                     std::size_t numSamples,
+                                                     std::uint64_t streamStart) noexcept {
+    if (channel < 0 || channel >= static_cast<int>(channels_.size())
+        || levelPlans_.empty() || output == nullptr) {
+        return;
+    }
+
+    auto& storage = channels_[static_cast<std::size_t>(channel)];
+    std::fill(storage.leafReadCursors.begin(), storage.leafReadCursors.end(), 0);
+
+    auto takeLeaf = [&](int bandIndex, double& re, double& im) noexcept {
+        const auto band = static_cast<std::size_t>(bandIndex);
+        std::size_t& cursor = storage.leafReadCursors[band];
+        assert(cursor < mainBank.bandSampleCount(channel, bandIndex));
+        re = mainBank.realBandData(channel, bandIndex)[cursor];
+        im = mainBank.imagBandData(channel, bandIndex)[cursor];
+        ++cursor;
+    };
+
+    for (std::size_t sample = 0; sample < numSamples; ++sample) {
+        const std::uint64_t tick = streamStart + static_cast<std::uint64_t>(sample);
+        const int topLevel = std::min(std::countr_zero(tick), maxSynthesisLevel_);
+
+        for (int level = topLevel; level >= 0; --level) {
+            const bool pushChildren = (tick & ((std::uint64_t{2} << static_cast<unsigned>(level)) - 1)) == 0;
+            for (const auto& plan : levelPlans_[static_cast<std::size_t>(level)]) {
+                double lowRe = 0.0;
+                double lowIm = 0.0;
+                double highRe = 0.0;
+                double highIm = 0.0;
+
+                if (pushChildren) {
+                    if (plan.lowIsLeaf) {
+                        takeLeaf(plan.lowChildIndex, lowRe, lowIm);
+                    } else {
+                        lowRe = storage.reNodeOutput[static_cast<std::size_t>(plan.lowChildIndex)];
+                        lowIm = storage.imNodeOutput[static_cast<std::size_t>(plan.lowChildIndex)];
+                    }
+
+                    if (plan.highIsLeaf) {
+                        takeLeaf(plan.highChildIndex, highRe, highIm);
+                    } else {
+                        highRe = storage.reNodeOutput[static_cast<std::size_t>(plan.highChildIndex)];
+                        highIm = storage.imNodeOutput[static_cast<std::size_t>(plan.highChildIndex)];
+                    }
+                }
+
+                const auto internalIndex = static_cast<std::size_t>(plan.internalIndex);
+                storage.reNodeOutput[internalIndex] =
+                    storage.reNodes[internalIndex].processTick(lowRe, highRe);
+                storage.imNodeOutput[internalIndex] =
+                    storage.imNodes[internalIndex].processTick(lowIm, highIm);
+            }
+        }
+
+        output[sample] = (storage.reNodeOutput[0] + storage.imNodeOutput[0]) * 0.5;
+    }
+}
+
+void DualTreeSynthesisBank::reset() noexcept {
+    for (auto& storage : channels_) {
+        for (auto& node : storage.reNodes) {
+            node.reset();
+        }
+        for (auto& node : storage.imNodes) {
+            node.reset();
+        }
+        std::fill(storage.reNodeOutput.begin(), storage.reNodeOutput.end(), 0.0);
+        std::fill(storage.imNodeOutput.begin(), storage.imNodeOutput.end(), 0.0);
+        std::fill(storage.leafReadCursors.begin(), storage.leafReadCursors.end(), 0);
+    }
+}
+
+} // namespace dtcwpt

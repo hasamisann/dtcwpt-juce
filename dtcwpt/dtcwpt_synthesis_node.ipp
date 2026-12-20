@@ -1,15 +1,14 @@
 #include "dtcwpt_synthesis_node.h"
 
 #include <cassert>
+#include <span>
+#include <vector>
 
 namespace dtcwpt {
 
 namespace {
 
-/// Taps of `kernel` at indices parity, parity + 2, ... (parity is 0 or 1).
-/// StatefulFilter needs a non-empty kernel, so an empty phase (kernel of one
-/// tap, odd phase) becomes a single zero tap, which costs no multiplication.
-std::vector<double> extractPhase(const std::vector<double>& kernel, size_t parity) {
+std::vector<double> extractPhase(std::span<const double> kernel, size_t parity) {
     std::vector<double> phase;
     for (size_t i = parity; i < kernel.size(); i += 2) {
         phase.push_back(kernel[i]);
@@ -22,7 +21,7 @@ std::vector<double> extractPhase(const std::vector<double>& kernel, size_t parit
 
 } // namespace
 
-SynthesisNode::SynthesisNode(const filters::FilterCoefficients& coefs, bool /*isLevel1*/)
+SynthesisNode::SynthesisNode(const filters::FilterCoefficients& coefs)
     : filterLowEven_(extractPhase(coefs.g0, 0), coefs.d0)
     , filterLowOdd_(extractPhase(coefs.g0, 1), coefs.d0)
     , filterHighEven_(extractPhase(coefs.g1, 0), coefs.d1)
@@ -33,25 +32,7 @@ SynthesisNode::SynthesisNode(const filters::FilterCoefficients& coefs, bool /*is
     assert(!coefs.g1.empty());
 }
 
-void SynthesisNode::synthesizeBlock(const std::vector<double>& lowBuf,
-                                    const std::vector<double>& highBuf,
-                                    std::vector<double>& outBuf,
-                                    size_t outCursor,
-                                    size_t numSamples) {
-    // Polyphase form of "insert a zero after every sample, then filter with g":
-    // the zero-inserted stream is zero at every other position, so an output
-    // at an even position only sees the even-index taps and an output at an
-    // odd position only sees the odd-index taps, both applied to the subband
-    // samples themselves. The terms are summed in the same order as in the
-    // zero-insertion form (the omitted terms are all zero), so the result is
-    // bit-identical to it.
-    for (size_t i = 0; i < numSamples; ++i) {
-        outBuf[outCursor + 2 * i] = processTick(lowBuf[i], highBuf[i]);
-        outBuf[outCursor + 2 * i + 1] = processTick(0.0, 0.0);
-    }
-}
-
-double SynthesisNode::processTick(double lowIn, double highIn) {
+double SynthesisNode::processTick(double lowIn, double highIn) noexcept {
     double output;
     if (!oddTick_) {
         filterLowEven_.pushSample(lowIn);
@@ -66,9 +47,11 @@ double SynthesisNode::processTick(double lowIn, double highIn) {
     return output;
 }
 
-void SynthesisNode::reset() {
-    filterLowEven_.reset(); filterLowOdd_.reset();
-    filterHighEven_.reset(); filterHighOdd_.reset();
+void SynthesisNode::reset() noexcept {
+    filterLowEven_.reset();
+    filterLowOdd_.reset();
+    filterHighEven_.reset();
+    filterHighOdd_.reset();
     oddTick_ = false;
 }
 
