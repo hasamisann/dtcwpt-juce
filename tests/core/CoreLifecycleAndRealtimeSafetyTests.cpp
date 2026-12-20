@@ -1,0 +1,732 @@
+#include "../util/AllocationTracker.h"
+#include "../util/SignalLab.h"
+#include "../util/SpecAssertions.h"
+#include "../util/TopologyFixtures.h"
+
+#include <dtcwpt/dtcwpt_band_processor.h>
+#include <dtcwpt/dtcwpt_processor.h>
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_core/juce_core.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace dtcwpt_test;
+
+namespace {
+
+constexpr double kSampleRate = 48000.0;
+constexpr int kPreparedBlockSize = 64;
+
+static_assert(noexcept(std::declval<dtcwpt::DTCWPTProcessor&>().processBlock(
+                  std::declval<juce::AudioBuffer<double>&>())),
+              "processBlock(buffer) must be noexcept");
+static_assert(noexcept(std::declval<dtcwpt::DTCWPTProcessor&>().processBlock(
+                  std::declval<juce::AudioBuffer<double>&>(),
+                  static_cast<const juce::AudioBuffer<double>*>(nullptr))),
+              "processBlock(buffer, sidechain) must be noexcept");
+
+class StatefulMixBandProcessor : public dtcwpt::BandProcessor {
+public:
+    void prepare(double, int, int numBands, int numChannels) override {
+        numBands_ = static_cast<std::size_t>(numBands);
+        numChannels_ = static_cast<std::size_t>(numChannels);
+        envelope_.assign(numBands_ * numChannels_, 0.0);
+    }
+
+    void reset() override {
+        std::fill(envelope_.begin(), envelope_.end(), 0.0);
+        ++resetCount;
+    }
+
+    void processAllBands(dtcwpt::BandData& data) override {
+        for (int channel = 0; channel < data.numChannels; ++channel) {
+            for (int band = 0; band < data.numBands; ++band) {
+                auto& view = data.bands[static_cast<std::size_t>(channel)][static_cast<std::size_t>(band)];
+                const dtcwpt::ChannelBandView* sidechainView = data.hasSidechain
+                    ? &data.sidechainBands[static_cast<std::size_t>(channel)][static_cast<std::size_t>(band)]
+                    : nullptr;
+                auto& envelope = envelope_[static_cast<std::size_t>(channel) * numBands_
+                                         + static_cast<std::size_t>(band)];
+                for (std::size_t index = 0; index < view.numSamples; ++index) {
+                    envelope = 0.98 * envelope + 0.02 * std::hypot(view.re[index], view.im[index]);
+                    const double gain = 1.0 / (1.0 + 4.0 * envelope);
+                    const double sidechainRe = (sidechainView != nullptr && index < sidechainView->numSamples)
+                        ? sidechainView->re[index] : 0.0;
+                    const double sidechainIm = (sidechainView != nullptr && index < sidechainView->numSamples)
+                        ? sidechainView->im[index] : 0.0;
+                    view.re[index] = view.re[index] * gain + 0.5 * sidechainRe;
+                    view.im[index] = view.im[index] * gain + 0.5 * sidechainIm;
+                }
+            }
+        }
+    }
+
+    int resetCount = 0;
+
+private:
+    std::size_t numBands_ = 0;
+    std::size_t numChannels_ = 0;
+    std::vector<double> envelope_;
+};
+
+bool rangesEqual(const std::vector<dtcwpt::NormalizedFrequencyRange>& first,
+                 const std::vector<dtcwpt::NormalizedFrequencyRange>& second) {
+    if (first.size() != second.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < first.size(); ++index) {
+        if (!juce::exactlyEqual(first[index].lo, second[index].lo)
+            || !juce::exactlyEqual(first[index].hi, second[index].hi)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+double maxAbsValue(const std::vector<double>& samples) {
+    double maximum = 0.0;
+    for (double sample : samples) {
+        if (!std::isfinite(sample)) {
+            return std::numeric_limits<double>::infinity();
+        }
+        maximum = std::max(maximum, std::abs(sample));
+    }
+    return maximum;
+}
+
+void testAllocationCounterPositiveControls() {
+    {
+        static volatile void* sink = nullptr;
+        dtcwpt_test::AllocationCounter counter;
+        {
+            dtcwpt_test::AllocationScope scope(counter);
+            void* memory = ::operator new(64);
+            sink = memory;
+            ::operator delete(memory);
+        }
+        expect(sink != nullptr, "new returns a non-null allocation");
+        expect(counter.getAllocationCount() >= 1, "new increments allocation count");
+        expect(counter.getDeallocationCount() >= 1, "delete increments deallocation count");
+    }
+
+    {
+        struct alignas(64) OverAlignedPayload {
+            double values[8] = {};
+        };
+        static volatile void* alignedSink = nullptr;
+        dtcwpt_test::AllocationCounter counter;
+        {
+            dtcwpt_test::AllocationScope scope(counter);
+            void* memory = ::operator new(sizeof(OverAlignedPayload), std::align_val_t{alignof(OverAlignedPayload)});
+            alignedSink = memory;
+            ::operator delete(memory, std::align_val_t{alignof(OverAlignedPayload)});
+        }
+        expect(alignedSink != nullptr, "over-aligned new returns a non-null allocation");
+        expect(counter.getAllocationCount() >= 1, "over-aligned new increments allocation count");
+        expect(counter.getDeallocationCount() >= 1, "over-aligned delete increments deallocation count");
+    }
+
+    if (tracksLibcAllocations()) {
+        {
+            dtcwpt_test::AllocationCounter counter;
+            {
+                dtcwpt_test::AllocationScope scope(counter);
+                juce::HeapBlock<double> block;
+                block.allocate(16, false);
+                block.realloc(32);
+                block.free();
+            }
+            expect(counter.getAllocationCount() >= 2,
+                   "HeapBlock malloc and realloc increment libc allocation count");
+            expect(counter.getDeallocationCount() >= 2,
+                   "HeapBlock realloc and free increment libc deallocation count");
+        }
+
+        {
+            dtcwpt_test::AllocationCounter counter;
+            {
+                dtcwpt_test::AllocationScope scope(counter);
+                juce::AudioBuffer<double> buffer;
+                buffer.setSize(2, 128);
+                buffer.setSize(0, 0);
+            }
+            expect(counter.getAllocationCount() >= 1,
+                   "AudioBuffer setSize increments libc allocation count");
+            expect(counter.getDeallocationCount() >= 1,
+                   "AudioBuffer setSize release increments libc deallocation count");
+        }
+    }
+}
+
+void testUnpreparedProcessorSafety() {
+    dtcwpt::DTCWPTProcessor processor;
+    expectEquals(processor.getLatency(), 0, "unprepared latency");
+    expectEquals(processor.getTailLengthSamples(), 0, "unprepared tail length");
+    expect(processor.getDestinationFrequencyRanges().empty(), "unprepared frequency ranges empty");
+
+    juce::AudioBuffer<double> main(2, 32);
+    for (int channel = 0; channel < 2; ++channel) {
+        for (int sample = 0; sample < 32; ++sample) {
+            main.setSample(channel, sample, 0.25 + 0.01 * static_cast<double>(sample));
+        }
+    }
+    juce::AudioBuffer<double> sidechain(2, 32);
+    sidechain.clear();
+    juce::AudioBuffer<double> zero(2, 0);
+
+    bool threw = false;
+    try {
+        processWithStagedSidechain(processor, main, sidechain);
+        processor.processBlock(main, &sidechain);
+        processor.processBlock(main, static_cast<const juce::AudioBuffer<double>*>(nullptr));
+        processor.processBlock(zero);
+        processor.reset();
+        (void) processor.getLatency();
+        (void) processor.getTailLengthSamples();
+        (void) processor.getDestinationFrequencyRanges();
+    } catch (...) {
+        threw = true;
+    }
+    expect(!threw, "unprepared processor calls never throw");
+    expectWithinAbsoluteError(main.getSample(0, 0), 0.25, 0.0, "unprepared process leaves buffer untouched");
+    expectWithinAbsoluteError(main.getSample(1, 31), 0.25 + 0.01 * 31.0, 0.0,
+                              "unprepared process leaves second channel untouched");
+}
+
+void testResetContract() {
+    const auto config = makeTopology(fullPacketPaths(3), 3);
+    {
+        dtcwpt::DTCWPTProcessor processor;
+        processor.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 1);
+        const auto noise = seededWhiteNoise(512, 77U);
+        auto loud = makeMultiChannelSignal(1, noise);
+        auto silence = zeroSignal(1, 64);
+
+        runStream(processor, loud, {64});
+        const auto withoutReset = runStream(processor, silence, {64}).output;
+        expect(maxAbsValue(withoutReset[0]) > 1.0e-6,
+               "without reset silence exposes non-zero filter tail");
+
+        runStream(processor, loud, {64});
+        processor.reset();
+        const auto withReset = runStream(processor, silence, {64}).output;
+        expectEquals(maxAbsValue(withReset[0]), 0.0,
+                     "with reset silence is exactly zero immediately");
+    }
+
+    {
+        const auto stereoConfig = makeTopology(fullPacketPaths(3), 3);
+        auto stateful = std::make_unique<StatefulMixBandProcessor>();
+        auto* statefulObserved = stateful.get();
+        dtcwpt::DTCWPTProcessor firstProcessor;
+        firstProcessor.setBandProcessor(std::move(stateful));
+        firstProcessor.prepareToPlay(kSampleRate, kPreparedBlockSize, stereoConfig, 2);
+
+        const auto firstMain = MultiChannelSignal{
+            seededWhiteNoise(128, 101U),
+            seededWhiteNoise(128, 102U)
+        };
+        const auto firstSidechain = MultiChannelSignal{
+            seededWhiteNoise(128, 201U),
+            seededWhiteNoise(128, 202U)
+        };
+        runStream(firstProcessor, firstMain, {32, 64, 32}, &firstSidechain, SidechainRouting::staged);
+
+        const int resetsBefore = statefulObserved->resetCount;
+        firstProcessor.reset();
+        expectEquals(statefulObserved->resetCount, resetsBefore + 1,
+                     "reset calls BandProcessor::reset");
+
+        const auto secondMain = MultiChannelSignal{
+            seededWhiteNoise(117, 301U),
+            seededWhiteNoise(117, 302U)
+        };
+        const auto secondSidechain = MultiChannelSignal{
+            seededWhiteNoise(117, 401U),
+            seededWhiteNoise(117, 402U)
+        };
+        const auto afterReset = runStream(firstProcessor, secondMain, {17, 64, 36}, &secondSidechain,
+                                          SidechainRouting::staged).output;
+
+        auto freshStateful = std::make_unique<StatefulMixBandProcessor>();
+        dtcwpt::DTCWPTProcessor freshProcessor;
+        freshProcessor.setBandProcessor(std::move(freshStateful));
+        freshProcessor.prepareToPlay(kSampleRate, kPreparedBlockSize, stereoConfig, 2);
+        const auto freshOutput = runStream(freshProcessor, secondMain, {17, 64, 36}, &secondSidechain,
+                                           SidechainRouting::staged).output;
+        expect(juce::exactlyEqual(maxAbsDifference(afterReset, freshOutput), 0.0),
+               "reset output is bit-identical to a fresh engine with sidechain and stateful processor");
+    }
+
+    {
+        dtcwpt::DTCWPTProcessor processor;
+        processor.setBandProcessor(std::make_unique<StatefulMixBandProcessor>());
+        processor.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+        auto input = makeMultiChannelSignal(2, seededWhiteNoise(128, 501U));
+        runStream(processor, input, {64});
+
+        dtcwpt_test::AllocationCounter counter;
+        {
+            dtcwpt_test::AllocationScope scope(counter);
+            processor.reset();
+        }
+        expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(0),
+                     "reset performs zero heap allocations");
+        expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                     "reset performs zero heap deallocations");
+        expectEquals(counter.getTotalHeapOperations(), static_cast<std::size_t>(0),
+                     "reset performs zero total heap operations");
+    }
+}
+
+void testReprepareContract() {
+    const auto depthEightFull = makeTopology(fullPacketPaths(8), 8);
+    const auto depthFourDwt = makeTopology(waveletTreePaths(4), 4);
+    const auto asymmetric = makeTopology(asymmetricMixedPaths(), 12);
+
+    dtcwpt::DTCWPTProcessor processor;
+    processor.prepareToPlay(44100.0, 256, depthEightFull, 2);
+    auto initialInput = MultiChannelSignal{
+        seededWhiteNoise(512, 601U),
+        seededWhiteNoise(512, 602U)
+    };
+    runStream(processor, initialInput, {128});
+
+    struct ReprepareStep {
+        double sampleRate;
+        int blockSize;
+        int channels;
+        TopologySpec config;
+        juce::String name;
+    };
+    const std::vector<ReprepareStep> steps{
+        {48000.0, 64, 1, depthFourDwt, "depth-4 DWT mono"},
+        {96000.0, 128, 2, asymmetric, "asymmetric mixed stereo"}
+    };
+
+    for (const auto& step : steps) {
+        processor.prepareToPlay(step.sampleRate, step.blockSize, step.config, step.channels);
+
+        dtcwpt::DTCWPTProcessor reference;
+        reference.prepareToPlay(step.sampleRate, step.blockSize, step.config, step.channels);
+        expectEquals(processor.getLatency(), reference.getLatency(),
+                     step.name + ": latency matches fresh prepare");
+        expectEquals(processor.getTailLengthSamples(), reference.getTailLengthSamples(),
+                     step.name + ": tail length matches fresh prepare");
+        expect(rangesEqual(processor.getDestinationFrequencyRanges(), reference.getDestinationFrequencyRanges()),
+               step.name + ": frequency ranges match fresh prepare");
+
+        const int latency = processor.getLatency();
+        const int tail = processor.getTailLengthSamples();
+        const int extraSilent = latency + tail;
+        constexpr int inputSamples = 1024;
+        MultiChannelSignal input = step.channels == 1
+            ? MultiChannelSignal{seededWhiteNoise(inputSamples, 701U)}
+            : MultiChannelSignal{seededWhiteNoise(inputSamples, 702U), seededWhiteNoise(inputSamples, 703U)};
+        const auto subjectOutput = runStream(processor, input, {37, 64, 92}, nullptr,
+                                             SidechainRouting::none, extraSilent).output;
+        const auto referenceOutput = runStream(reference, input, {37, 64, 92}, nullptr,
+                                               SidechainRouting::none, extraSilent).output;
+        expect(maxAbsDifference(subjectOutput, referenceOutput) <= 1.0e-12,
+               step.name + ": re-prepared output matches fresh reference without stale state");
+        expect(allSamplesFinite(subjectOutput), step.name + ": output finite");
+        expect(latency > 0, step.name + ": positive latency");
+
+        const int totalSamples = inputSamples + extraSilent;
+        expect(subjectOutput.size() == static_cast<std::size_t>(step.channels),
+               step.name + ": channel count matches prepared output");
+        if (subjectOutput.size() == static_cast<std::size_t>(step.channels)) {
+            expect(subjectOutput.front().size() == static_cast<std::size_t>(totalSamples),
+                   step.name + ": output covers input plus trailing silence");
+            MultiChannelSignal postSubject(static_cast<std::size_t>(step.channels));
+            MultiChannelSignal postReference(static_cast<std::size_t>(step.channels));
+            const std::size_t postLength = totalSamples > latency
+                ? static_cast<std::size_t>(totalSamples - latency) : 0;
+            for (int channel = 0; channel < step.channels; ++channel) {
+                const auto c = static_cast<std::size_t>(channel);
+                postSubject[c].assign(subjectOutput[c].begin() + latency, subjectOutput[c].end());
+                postReference[c].assign(referenceOutput[c].begin() + latency, referenceOutput[c].end());
+                expect(postSubject[c].size() == postLength,
+                       step.name + ": post-latency span has expected length");
+                const std::vector<double> inputSpan(subjectOutput[c].begin() + latency,
+                                                    subjectOutput[c].begin() + latency + inputSamples);
+                expect(maxAbsValue(inputSpan) > 0.1,
+                       step.name + ": reconstructed input span is non-zero");
+            }
+            expect(maxAbsDifference(postSubject, postReference) <= 1.0e-12,
+                   step.name + ": full post-latency output matches fresh reference");
+        }
+    }
+
+    {
+        const auto config = makeTopology(fullPacketPaths(2), 2);
+        const auto monoInput = makeMultiChannelSignal(1, seededWhiteNoise(128, 801U));
+
+        dtcwpt::DTCWPTProcessor stereoPrepared;
+        stereoPrepared.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+        const auto fewerChannelsOutput = runStream(stereoPrepared, monoInput, {64}).output;
+        dtcwpt::DTCWPTProcessor monoReference;
+        monoReference.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 1);
+        const auto monoReferenceOutput = runStream(monoReference, monoInput, {64}).output;
+        expect(maxAbsDifference(fewerChannelsOutput, monoReferenceOutput) <= 1.0e-12,
+               "host buffer with fewer channels than prepared channelNum processes cleanly");
+    }
+
+    {
+        const auto config = makeTopology(fullPacketPaths(2), 2);
+        const auto left = seededWhiteNoise(128, 811U);
+        const auto right = seededWhiteNoise(128, 812U);
+        const auto extra = seededWhiteNoise(128, 813U);
+        MultiChannelSignal threeChannelInput{left, right, extra};
+
+        dtcwpt::DTCWPTProcessor stereoPrepared;
+        stereoPrepared.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+        const auto threeChannelOutput = runStream(stereoPrepared, threeChannelInput, {64}).output;
+        dtcwpt::DTCWPTProcessor stereoReference;
+        stereoReference.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+        const auto stereoReferenceOutput = runStream(stereoReference, MultiChannelSignal{left, right}, {64}).output;
+        expect(threeChannelOutput.size() == 3, "host buffer keeps extra channel count");
+        expect(maxAbsDifference(MultiChannelSignal{threeChannelOutput[0], threeChannelOutput[1]},
+                                stereoReferenceOutput) <= 1.0e-12,
+               "extra host channels do not affect processed channels");
+        expect(maxAbsDifference(MultiChannelSignal{threeChannelOutput[2]}, MultiChannelSignal{extra}) <= 1.0e-15,
+               "extra host channel stays untouched");
+    }
+
+    {
+        const auto config = makeTopology(fullPacketPaths(2), 2);
+        const auto left = seededWhiteNoise(128, 821U);
+        const auto right = seededWhiteNoise(128, 822U);
+        MultiChannelSignal twoChannelInput{left, right};
+
+        dtcwpt::DTCWPTProcessor monoPrepared;
+        monoPrepared.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 1);
+        const auto twoChannelOutput = runStream(monoPrepared, twoChannelInput, {64}).output;
+        dtcwpt::DTCWPTProcessor monoReference;
+        monoReference.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 1);
+        const auto monoReferenceOutput = runStream(monoReference, MultiChannelSignal{left}, {64}).output;
+        expect(twoChannelOutput.size() == 2, "host buffer keeps channels beyond prepared channelNum");
+        expect(maxAbsDifference(MultiChannelSignal{twoChannelOutput[0]}, monoReferenceOutput) <= 1.0e-12,
+               "second host channel does not affect mono processing");
+        expect(maxAbsDifference(MultiChannelSignal{twoChannelOutput[1]}, MultiChannelSignal{right}) <= 1.0e-15,
+               "extra host channel stays untouched for mono processor");
+    }
+}
+
+void testStrongExceptionSafetyInvalidArguments() {
+    const auto config = makeTopology(fullPacketPaths(3), 3);
+    dtcwpt::DTCWPTProcessor subject;
+    dtcwpt::DTCWPTProcessor control;
+    subject.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+    control.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+
+    const int baselineLatency = subject.getLatency();
+    const int baselineTail = subject.getTailLengthSamples();
+    const auto baselineRanges = subject.getDestinationFrequencyRanges();
+
+    auto initialInput = MultiChannelSignal{
+        seededWhiteNoise(64, 901U),
+        seededWhiteNoise(64, 902U)
+    };
+    const auto initialSubject = runStream(subject, initialInput, {37}).output;
+    const auto initialControl = runStream(control, initialInput, {37}).output;
+    expect(maxAbsDifference(initialSubject, initialControl) <= 1.0e-12,
+           "subject and control start aligned");
+
+    const std::vector<TopologySpec> invalidTopologies{
+        makeTopology({}, 12),
+        makeTopology({"LL", "H"}, 12),
+        makeTopology({"L", "LL", "H"}, 12),
+        makeTopology(waveletTreePaths(4), 3)
+    };
+    const std::vector<double> invalidSampleRates{0.0, -48000.0};
+    const std::vector<int> invalidBlockSizes{0, -64};
+    const std::vector<int> invalidChannels{0, 3, -1};
+
+    auto rejectAndVerify = [&](const std::function<void()>& action, const juce::String& label) {
+        bool threwInvalidArgument = false;
+        try {
+            action();
+        } catch (const std::invalid_argument&) {
+            threwInvalidArgument = true;
+        } catch (...) {
+        }
+        expect(threwInvalidArgument, label + " throws std::invalid_argument");
+        expectEquals(subject.getLatency(), baselineLatency, label + ": latency unchanged");
+        expectEquals(subject.getTailLengthSamples(), baselineTail, label + ": tail unchanged");
+        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
+               label + ": frequency ranges unchanged");
+
+        auto continuation = MultiChannelSignal{
+            seededWhiteNoise(37, 1000U + static_cast<unsigned int>(baselineLatency)),
+            seededWhiteNoise(37, 2000U)
+        };
+        const auto subjectOutput = runStream(subject, continuation, {13, 24}).output;
+        const auto controlOutput = runStream(control, continuation, {13, 24}).output;
+        expect(maxAbsDifference(subjectOutput, controlOutput) <= 1.0e-12,
+               label + ": ongoing streaming reconstruction remains uncorrupted");
+    };
+
+    for (std::size_t index = 0; index < invalidTopologies.size(); ++index) {
+        rejectAndVerify([&]() {
+            subject.prepareToPlay(kSampleRate, kPreparedBlockSize, invalidTopologies[index], 2);
+        }, "malformed topology " + juce::String(static_cast<int>(index)));
+    }
+    for (double sampleRate : invalidSampleRates) {
+        rejectAndVerify([&]() {
+            subject.prepareToPlay(sampleRate, kPreparedBlockSize, config, 2);
+        }, "invalid sample rate");
+    }
+    for (int blockSize : invalidBlockSizes) {
+        rejectAndVerify([&]() {
+            subject.prepareToPlay(kSampleRate, blockSize, config, 2);
+        }, "invalid block size");
+    }
+    for (int channels : invalidChannels) {
+        rejectAndVerify([&]() {
+            subject.prepareToPlay(kSampleRate, kPreparedBlockSize, config, channels);
+        }, "invalid channel count");
+    }
+
+    subject.reset();
+    const auto impulseInput = makeMultiChannelSignal(1, std::vector<double>{1.0});
+    const auto impulseOutput = runStream(subject, impulseInput, {kPreparedBlockSize}, nullptr,
+                                         SidechainRouting::none, baselineLatency).output;
+    const auto impulsePeak = peakIndexAndValue(impulseOutput[0]);
+    expectEquals(impulsePeak.index, baselineLatency, "subject still reconstructs after failed prepares");
+    expectWithinAbsoluteError(impulsePeak.value, 1.0, 1.0e-4,
+                              "subject impulse peak after failed prepares");
+}
+
+void testStrongExceptionSafetyAllocationFailures() {
+    const auto topologyA = makeTopology(waveletTreePaths(5), 5);
+    const auto topologyB = makeTopology(fullPacketPaths(4), 4);
+    constexpr double targetSampleRate = 44100.0;
+    constexpr int targetBlockSize = 128;
+    constexpr int warmupSamples = 640;
+    constexpr int continuationSamples = 640;
+
+    dtcwpt::DTCWPTProcessor probe;
+    const std::size_t allocationCount = countAllocationsDuring([&]() {
+        probe.prepareToPlay(targetSampleRate, targetBlockSize, topologyB, 1);
+    });
+    expect(allocationCount > 0, "prepareToPlay allocates a non-zero number of times");
+
+    const auto warmupInput = MultiChannelSignal{
+        seededWhiteNoise(warmupSamples, 1201U),
+        seededWhiteNoise(warmupSamples, 1202U)
+    };
+    const auto continuationInput = MultiChannelSignal{
+        seededWhiteNoise(continuationSamples, 1301U),
+        seededWhiteNoise(continuationSamples, 1302U)
+    };
+
+    dtcwpt::DTCWPTProcessor latencyProbe;
+    latencyProbe.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+    const int expectedLatency = latencyProbe.getLatency();
+    expectEquals(expectedLatency, 398, "depth-5 wavelet tree latency reference");
+    expect(warmupSamples >= expectedLatency + 242,
+           "warmup exceeds filter latency and tail");
+
+    int failureIndicesTested = 0;
+    bool sweepStopped = false;
+    constexpr std::size_t maxSweepTargets = 100000;
+    for (std::size_t target = 1; target <= maxSweepTargets; ++target) {
+        dtcwpt::DTCWPTProcessor subject;
+        dtcwpt::DTCWPTProcessor control;
+        subject.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+        control.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
+        expectEquals(subject.getLatency(), expectedLatency, "subject prepared latency");
+        (void)runStream(subject, warmupInput, {kPreparedBlockSize});
+        (void)runStream(control, warmupInput, {kPreparedBlockSize});
+
+        const int baselineLatency = subject.getLatency();
+        const int baselineTail = subject.getTailLengthSamples();
+        const auto baselineRanges = subject.getDestinationFrequencyRanges();
+
+        bool threwBadAlloc = false;
+        bool threwOther = false;
+        bool injectorFired = false;
+        {
+            dtcwpt_test::ScopedAllocationFailureInjector injector(target);
+            try {
+                subject.prepareToPlay(targetSampleRate, targetBlockSize, topologyB, 1);
+            } catch (const std::bad_alloc&) {
+                threwBadAlloc = true;
+            } catch (...) {
+                threwOther = true;
+            }
+            injectorFired = injector.hasFailed();
+        }
+        if (!injectorFired) {
+            sweepStopped = true;
+            break;
+        }
+        ++failureIndicesTested;
+        expect(threwBadAlloc, "prepareToPlay throws std::bad_alloc at failure index "
+                              + juce::String(static_cast<int>(target)));
+        expect(!threwOther, "prepareToPlay throws only std::bad_alloc at failure index "
+                            + juce::String(static_cast<int>(target)));
+
+        expectEquals(subject.getLatency(), baselineLatency,
+                     "latency unchanged after allocation failure");
+        expectEquals(subject.getTailLengthSamples(), baselineTail,
+                     "tail unchanged after allocation failure");
+        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
+               "frequency ranges unchanged after allocation failure");
+
+        const auto subjectOutput = runStream(subject, continuationInput, {17, 31, 64, 150}).output;
+        const auto controlOutput = runStream(control, continuationInput, {17, 31, 64, 150}).output;
+        const double difference = maxAbsDifference(subjectOutput, controlOutput);
+        expect(difference <= 1.0e-12,
+               "warmed processor continues streaming identically after allocation failure index "
+                   + juce::String(static_cast<int>(target))
+                   + " max difference " + juce::String(difference, 15));
+        expect(allSamplesFinite(subjectOutput),
+               "continued streaming output finite after allocation failure");
+    }
+    expect(sweepStopped, "allocation failure sweep reaches a non-firing index");
+    expect(failureIndicesTested > 0, "allocation failure sweep exercises failing indices");
+}
+
+void testRealtimeAllocationAndNoexcept() {
+    const auto config = makeTopology(fullPacketPaths(4), 4);
+    constexpr int oversizedLength = 4 * kPreparedBlockSize + 13;
+    juce::AudioBuffer<double> normal(2, kPreparedBlockSize);
+    juce::AudioBuffer<double> zero(2, 0);
+    juce::AudioBuffer<double> one(2, 1);
+    juce::AudioBuffer<double> prime(2, 13);
+    juce::AudioBuffer<double> oversized(2, oversizedLength);
+    juce::AudioBuffer<double> sidechainNormal(2, kPreparedBlockSize);
+    juce::AudioBuffer<double> sidechainZero(2, 0);
+    juce::AudioBuffer<double> sidechainPrime(2, 13);
+    juce::AudioBuffer<double> sidechainOversized(2, oversizedLength);
+    juce::AudioBuffer<double> sidechainMono(1, kPreparedBlockSize);
+    juce::AudioBuffer<double> sidechainMismatchedLength(2, 13);
+    juce::AudioBuffer<double> mainMono(1, kPreparedBlockSize);
+    juce::AudioBuffer<double> mainThreeChannels(3, kPreparedBlockSize);
+
+    for (auto* buffer : {&normal, &one, &prime, &oversized, &sidechainNormal, &sidechainPrime, &sidechainOversized,
+                         &sidechainMono, &sidechainMismatchedLength, &mainMono, &mainThreeChannels}) {
+        buffer->clear();
+        for (int channel = 0; channel < buffer->getNumChannels(); ++channel) {
+            const int samples = buffer->getNumSamples();
+            for (int index = 0; index < samples; ++index) {
+                const double value = 0.2 * std::sin(0.11 * static_cast<double>(index + channel * 17));
+                buffer->setSample(channel, index, value);
+            }
+        }
+    }
+
+    {
+        dtcwpt::DTCWPTProcessor plain;
+        plain.setBandProcessor(nullptr);
+        plain.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+
+        dtcwpt_test::AllocationCounter counter;
+        {
+            dtcwpt_test::AllocationScope scope(counter);
+            plain.processBlock(normal);
+            plain.processBlock(zero);
+            plain.processBlock(one);
+            plain.processBlock(prime);
+            plain.processBlock(oversized);
+            plain.processBlock(normal, &sidechainNormal);
+            processWithStagedSidechain(plain, normal, sidechainNormal);
+            plain.processBlock(prime, &sidechainPrime);
+            processWithStagedSidechain(plain, oversized, sidechainOversized);
+            processWithStagedSidechain(plain, zero, sidechainZero);
+            plain.reset();
+        }
+        expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(0),
+                     "processBlock without BandProcessor performs zero allocations");
+        expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                     "processBlock without BandProcessor performs zero deallocations");
+        expectEquals(counter.getTotalHeapOperations(), static_cast<std::size_t>(0),
+                     "processBlock without BandProcessor performs zero heap operations including reset");
+    }
+
+    {
+        dtcwpt::DTCWPTProcessor processor;
+        processor.setBandProcessor(dtcwpt::makeLambdaProcessor([](int, double* re, double* im, size_t numSamples) {
+            for (size_t index = 0; index < numSamples; ++index) {
+                re[index] *= 0.5;
+                im[index] *= 0.5;
+            }
+        }));
+        processor.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
+
+        dtcwpt_test::AllocationCounter counter;
+        {
+            dtcwpt_test::AllocationScope scope(counter);
+            processor.processBlock(normal);
+            processor.processBlock(zero);
+            processor.processBlock(one);
+            processor.processBlock(prime);
+            processor.processBlock(oversized);
+            processor.processBlock(mainMono);
+            processor.processBlock(mainThreeChannels);
+            processWithStagedSidechain(processor, normal, sidechainNormal);
+            processor.processBlock(normal, &sidechainNormal);
+            processor.processBlock(normal, &sidechainMono);
+            processor.processBlock(normal, &sidechainMismatchedLength);
+            processor.processBlock(prime, &sidechainPrime);
+            processor.processBlock(oversized, &sidechainOversized);
+            processor.processBlock(zero, &sidechainZero);
+            processWithStagedSidechain(processor, zero, sidechainZero);
+            processor.reset();
+        }
+        expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(0),
+                     "processBlock/processSidechain perform zero allocations for all block forms");
+        expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                     "processBlock/processSidechain perform zero deallocations for all block forms");
+        expectEquals(counter.getTotalHeapOperations(), static_cast<std::size_t>(0),
+                     "processBlock/processSidechain perform zero heap operations for all block forms");
+    }
+}
+
+}
+
+class CoreLifecycleAndRealtimeSafetyTests : public juce::UnitTest {
+public:
+    CoreLifecycleAndRealtimeSafetyTests()
+        : juce::UnitTest("CoreLifecycleAndRealtimeSafetyTests") {
+    }
+
+    void runTest() override {
+        dtcwpt_test::activeUnitTest() = this;
+        beginTest("AllocationCounter positive controls track new, aligned new and libc allocations");
+        testAllocationCounterPositiveControls();
+
+        beginTest("Unprepared processor calls are safe");
+        testUnpreparedProcessorSafety();
+
+        beginTest("reset clears stream state without allocation and restarts fresh");
+        testResetContract();
+
+        beginTest("Re-prepare switches topology, format and host channel layout cleanly");
+        testReprepareContract();
+
+        beginTest("Failed re-prepare with std::invalid_argument leaves prior state intact");
+        testStrongExceptionSafetyInvalidArguments();
+
+        beginTest("Failed re-prepare allocations leave prior state intact");
+        testStrongExceptionSafetyAllocationFailures();
+
+        beginTest("Realtime entry points are noexcept and allocation-free");
+        testRealtimeAllocationAndNoexcept();
+    }
+};
+
+static CoreLifecycleAndRealtimeSafetyTests coreLifecycleAndRealtimeSafetyTests;
