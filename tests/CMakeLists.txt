@@ -7,26 +7,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FindOrFetchJUCE.cmake)
 
-execute_process(
-    COMMAND ${CMAKE_COMMAND} -E compare_files
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sample_plugins/dtcwpt-morph/SpectrumDataBridge.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sample_plugins/dtcwpt-gate/SpectrumDataBridge.h
-    RESULT_VARIABLE spectrum_header_compare
-)
-if(NOT spectrum_header_compare EQUAL 0)
-    message(FATAL_ERROR "SpectrumDataBridge.h differs between dtcwpt-morph and dtcwpt-gate")
-endif()
-
-execute_process(
-    COMMAND ${CMAKE_COMMAND} -E compare_files
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sample_plugins/dtcwpt-morph/SpectrumDataBridge.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sample_plugins/dtcwpt-gate/SpectrumDataBridge.cpp
-    RESULT_VARIABLE spectrum_source_compare
-)
-if(NOT spectrum_source_compare EQUAL 0)
-    message(FATAL_ERROR "SpectrumDataBridge.cpp differs between dtcwpt-morph and dtcwpt-gate")
-endif()
-
 if(NOT TARGET dtcwpt)
     juce_add_module(../dtcwpt)
 endif()
@@ -85,7 +65,8 @@ target_sources(dtcwpt_plugin_tests
         stubs/GateAudioProcessorStubs.cpp
         ../sample_plugins/dtcwpt-morph/MorphAudioProcessor.cpp
         ../sample_plugins/dtcwpt-morph/MorphBandProcessor.cpp
-        ../sample_plugins/dtcwpt-gate/SpectrumDataBridge.cpp
+        ../sample_plugins/common/SpectrumDataBridge.cpp
+        ../sample_plugins/common/DtcwptAudioProcessorBase.cpp
         ../sample_plugins/dtcwpt-gate/GateAudioProcessor.cpp
         ../sample_plugins/dtcwpt-gate/GateBandProcessor.cpp
         ../sample_plugins/dtcwpt-gate/gui/GateGuiFrequencyMapping.cpp
