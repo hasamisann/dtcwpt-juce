@@ -10,6 +10,7 @@
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -791,6 +792,157 @@ void testStrongExceptionSafetyBandProcessorPrepareFailures() {
     }
 }
 
+void testStrongExceptionSafetyBankPrepare() {
+    const auto topologyA = makeTopology(waveletTreePaths(3), 3);
+    const auto topologyB = makeTopology(fullPacketPaths(4), 4);
+    constexpr int blockSize = 64;
+    constexpr int numChannels = 2;
+    const std::vector<int> delaysA{1, 0, 2, 1};
+    const auto warmup = seededWhiteNoise(128, 3101U);
+    const auto continuation = seededWhiteNoise(96, 3102U);
+
+    std::size_t analysisAllocations = 0;
+    {
+        dtcwpt::DualTreeAnalysisBank probe;
+        probe.prepare(topologyA, blockSize, numChannels, delaysA);
+        analysisAllocations = countAllocationsDuring([&] {
+            probe.prepare(topologyB, blockSize, 1, {});
+        });
+    }
+    expect(analysisAllocations > 0, "analysis bank prepare allocates at least once");
+    const std::array<std::size_t, 3> analysisTargets{
+        1,
+        std::max<std::size_t>(1, analysisAllocations / 2),
+        analysisAllocations
+    };
+    for (std::size_t target : analysisTargets) {
+        dtcwpt::DualTreeAnalysisBank subject;
+        dtcwpt::DualTreeAnalysisBank control;
+        subject.prepare(topologyA, blockSize, numChannels, delaysA);
+        control.prepare(topologyA, blockSize, numChannels, delaysA);
+        subject.processChannel(0, warmup.data(), 64);
+        control.processChannel(0, warmup.data(), 64);
+        subject.processChannel(1, warmup.data() + 64, 64);
+        control.processChannel(1, warmup.data() + 64, 64);
+
+        bool threwBadAlloc = false;
+        bool threwOther = false;
+        bool injectorFired = false;
+        {
+            ScopedAllocationFailureInjector injector(target);
+            try {
+                subject.prepare(topologyB, blockSize, 1, {});
+            } catch (const std::bad_alloc&) {
+                threwBadAlloc = true;
+            } catch (...) {
+                threwOther = true;
+            }
+            injectorFired = injector.hasFailed();
+        }
+        expect(injectorFired, "analysis bank allocation injector fires");
+        expect(threwBadAlloc && !threwOther, "analysis bank prepare throws std::bad_alloc");
+
+        subject.processChannel(0, continuation.data(), 64);
+        control.processChannel(0, continuation.data(), 64);
+        bool match = true;
+        for (int channel = 0; channel < numChannels; ++channel) {
+            for (int band = 0; band < 4; ++band) {
+                const auto subjectCount = subject.bandSampleCount(channel, band);
+                const auto controlCount = control.bandSampleCount(channel, band);
+                if (subjectCount != controlCount) {
+                    match = false;
+                    continue;
+                }
+                const double* const subjectRe = subject.realBandData(channel, band);
+                const double* const controlRe = control.realBandData(channel, band);
+                const double* const subjectIm = subject.imagBandData(channel, band);
+                const double* const controlIm = control.imagBandData(channel, band);
+                if (subjectRe == nullptr || controlRe == nullptr
+                    || subjectIm == nullptr || controlIm == nullptr) {
+                    match = false;
+                    continue;
+                }
+                for (std::size_t index = 0; index < subjectCount; ++index) {
+                    if (!juce::exactlyEqual(subjectRe[index], controlRe[index])
+                        || !juce::exactlyEqual(subjectIm[index], controlIm[index])) {
+                        match = false;
+                    }
+                }
+            }
+        }
+        expect(match, "analysis bank keeps previous prepared state after failed prepare");
+    }
+
+    std::size_t synthesisAllocations = 0;
+    {
+        dtcwpt::DualTreeSynthesisBank probe;
+        probe.prepare(topologyA, numChannels);
+        synthesisAllocations = countAllocationsDuring([&] {
+            probe.prepare(topologyB, 1);
+        });
+    }
+    expect(synthesisAllocations > 0, "synthesis bank prepare allocates at least once");
+    const std::array<std::size_t, 3> synthesisTargets{
+        1,
+        std::max<std::size_t>(1, synthesisAllocations / 2),
+        synthesisAllocations
+    };
+    for (std::size_t target : synthesisTargets) {
+        dtcwpt::DualTreeAnalysisBank analysis;
+        analysis.prepare(topologyA, blockSize, 1, delaysA);
+        dtcwpt::DualTreeSynthesisBank subject;
+        dtcwpt::DualTreeSynthesisBank control;
+        subject.prepare(topologyA, 1);
+        control.prepare(topologyA, 1);
+
+        std::array<double, 64> warmupSubject{};
+        std::array<double, 64> warmupControl{};
+        analysis.processChannel(0, warmup.data(), 64);
+        subject.processChannelAndAverage(0, analysis, warmupSubject.data(), 64, 0);
+        control.processChannelAndAverage(0, analysis, warmupControl.data(), 64, 0);
+        bool warmupMatch = true;
+        for (std::size_t index = 0; index < warmupSubject.size(); ++index) {
+            if (!juce::exactlyEqual(warmupSubject[index], warmupControl[index])) {
+                warmupMatch = false;
+            }
+        }
+        expect(warmupMatch, "synthesis bank warmup matches control before failure");
+
+        bool threwBadAlloc = false;
+        bool threwOther = false;
+        bool injectorFired = false;
+        {
+            ScopedAllocationFailureInjector injector(target);
+            try {
+                subject.prepare(topologyB, 1);
+            } catch (const std::bad_alloc&) {
+                threwBadAlloc = true;
+            } catch (...) {
+                threwOther = true;
+            }
+            injectorFired = injector.hasFailed();
+        }
+        expect(injectorFired, "synthesis bank allocation injector fires");
+        expect(threwBadAlloc && !threwOther, "synthesis bank prepare throws std::bad_alloc");
+
+        std::array<double, 64> continuationSubject{};
+        std::array<double, 64> continuationControl{};
+        analysis.processChannel(0, continuation.data(), 64);
+        subject.processChannelAndAverage(0, analysis, continuationSubject.data(), 64, 64);
+        control.processChannelAndAverage(0, analysis, continuationControl.data(), 64, 64);
+        bool match = true;
+        double peak = 0.0;
+        for (std::size_t index = 0; index < continuationSubject.size(); ++index) {
+            if (!juce::exactlyEqual(continuationSubject[index], continuationControl[index])) {
+                match = false;
+            }
+            peak = std::max(peak, std::abs(continuationControl[index]));
+        }
+        expect(match, "synthesis bank keeps previous prepared state after failed prepare");
+        expect(peak > 0.0, "synthesis bank continues producing non-zero output after failed prepare");
+    }
+}
+
 void testRealtimeAllocationAndNoexcept() {
     const auto config = makeTopology(fullPacketPaths(4), 4);
     constexpr int oversizedLength = 4 * kPreparedBlockSize + 13;
@@ -917,6 +1069,9 @@ public:
 
         beginTest("Failed band processor prepare and swap leave prior engine and band state intact");
         testStrongExceptionSafetyBandProcessorPrepareFailures();
+
+        beginTest("Failed analysis and synthesis bank prepare keep prior state intact");
+        testStrongExceptionSafetyBankPrepare();
 
         beginTest("Realtime entry points are noexcept and allocation-free");
         testRealtimeAllocationAndNoexcept();

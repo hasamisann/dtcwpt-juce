@@ -138,7 +138,7 @@ processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
 
 #### JUCEプラグインでのfloatとdoubleの変換
 
-本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で準備したチャンネル数と`maxBlockSize`で`juce::AudioBuffer<double>`を事前確保し、ホストから`maxBlockSize`を超えるブロックが渡されても安全に処理できるよう`maxBlockSize`単位でチャンク分割して変換してください（なおJUCEの外部ポインタ配列コンストラクタは32チャンネル以上でヒープ確保を伴うため、33チャンネル以上を扱う場合はチャンネルごとに独立した事前確保バッファを用いてください）。
+本ライブラリは`juce::AudioBuffer<double>`を扱います。標準の`float`版`juce::AudioProcessor::processBlock()`から呼び出す場合は、`prepareToPlay()`で準備したチャンネル数と`maxBlockSize`で`juce::AudioBuffer<double>`を事前確保し、ホストから`maxBlockSize`を超えるブロックが渡されても安全に処理できるよう`maxBlockSize`単位でチャンク分割して変換してください（なおJUCEの外部ポインタ配列ビューコンストラクタは32チャンネル以上でヒープ確保を伴うため、32チャンネル以上を扱う場合は事前確保済みの多チャンネル`juce::AudioBuffer<double>`を直接渡してください）。
 
 ```cpp
 // prepareToPlay()内で事前に確保しておく
@@ -428,6 +428,8 @@ void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = fal
 ```
 
 `complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しています。周波数マッピング関数は`sortPathsByFrequency()`を除きすべて`noexcept`かつメモリ非確保です。
+
+`sample_plugins/`には、`dtcwpt`モジュールを使用する2つのJUCEサンプルプラグイン（`DtcwptMorph`および`DtcwptGate`）と共通基盤（`sample_plugins/common/`）が含まれます。プラグイン状態はチェックサム付きフレーム形式（`stateVersion = 2`）で保存され、旧バージョン（v0.1.1以前）の未フレーム状態データとは互換性がありません。
 
 ## テスト
 

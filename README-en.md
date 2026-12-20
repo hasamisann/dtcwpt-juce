@@ -138,7 +138,7 @@ processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
 
 #### Converting Between float and double in a JUCE Plugin
 
-This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, pre-allocate a `juce::AudioBuffer<double>` in `prepareToPlay()` for `preparedChannels` and `maxBlockSize`, and chunk the conversion in slices of at most `maxBlockSize` so oversized host blocks stay within bounds (note that JUCE's external-pointer `AudioBuffer` view allocates on the heap for 32 or more channels; for high channel counts, pass a pre-allocated buffer directly or separate per-channel views).
+This library processes `juce::AudioBuffer<double>`. When calling it from the standard `float` overload of `juce::AudioProcessor::processBlock()`, pre-allocate a `juce::AudioBuffer<double>` in `prepareToPlay()` for `preparedChannels` and `maxBlockSize`, and chunk the conversion in slices of at most `maxBlockSize` so oversized host blocks stay within bounds (note that JUCE's external-pointer `AudioBuffer` view allocates on the heap for 32 or more channels; for 32 or more channels, pass a pre-allocated multi-channel `juce::AudioBuffer<double>` directly).
 
 ```cpp
 // Pre-allocate in prepareToPlay():
@@ -428,6 +428,8 @@ void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = fal
 ```
 
 `complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`). All frequency mapping functions except `sortPathsByFrequency()` are `noexcept` and allocation-free.
+
+`sample_plugins/` contains two JUCE sample plugins (`DtcwptMorph` and `DtcwptGate`) built on top of `dtcwpt` and shared utilities under `sample_plugins/common/`. Plugin state is persisted in a checksummed framed format (`stateVersion = 2`) and intentionally does not load pre-refactor unframed state blobs from v0.1.1 or earlier.
 
 ## Testing
 

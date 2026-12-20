@@ -10,7 +10,7 @@ namespace dtcwpt {
 
 namespace {
 
-// Both trees and both branches must agree for a single path delay to align them.
+// computeTreePathMetrics handles per-branch delays while these checks guard the symmetric filter-pair invariant.
 static_assert(filters::CDF_RE.d0 == filters::CDF_IM.d0 && filters::CDF_RE.d0 == filters::CDF_RE.d1
               && filters::CDF_IM.d0 == filters::CDF_IM.d1);
 static_assert(filters::QSHIFT14_RE.d0 == filters::QSHIFT14_IM.d0 && filters::QSHIFT14_RE.d0 == filters::QSHIFT14_RE.d1
