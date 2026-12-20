@@ -30,37 +30,38 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 - `BandProcessor`インターフェースおよび`makeLambdaProcessor()`による帯域単位・クロスバンド処理
 - オーディオスレッドでの一時バッファ確保を避けるインプレース対応のRe/Im⇔Magnitude/Phase変換
 - メイン入力と並列に解析するサイドチェーン入力サポート
-- `prepareToPlay()`での事前トポロジー検証と強い例外安全（検証失敗や確保失敗時も既存の準備済み状態を保持）
+- `prepareToPlay()`での事前検証と強い例外安全（検証失敗、確保失敗、登録済み`BandProcessor::prepare()`失敗時も既存の準備済み状態を保持）
 
 #### 動作要件
 
-- JUCE: 8.0.12でテスト設定済み（依存モジュールは`juce_core`と`juce_audio_basics`）
+- JUCE: 8.0.18-securityでテスト設定済み（依存モジュールは`juce_core`と`juce_audio_basics`）
 - C++標準: C++20以降（`dtcwpt.h`で`minimumCppStandard: 20`を指定）
-- CMake: 3.22以降（ユニットテストのビルド時）
-- 対応チャンネル数: 1チャンネル（モノラル）または2チャンネル（ステレオ）
+- CMake: 3.22以降（ユニットテストおよびサンプルプラグインのビルド時）
+- 対応チャンネル数: 1チャンネル以上の任意チャンネル数
 - オーディオバッファ型: `juce::AudioBuffer<double>`
 
 #### プロジェクト構成
 
 ```text
+cmake/
+└── FindOrFetchJUCE.cmake            <- 共通JUCE探索・FetchContentモジュール
 dtcwpt/                              <- JUCEモジュールルート
 ├── dtcwpt.h                         <- マスターヘッダとJUCEモジュール宣言
 ├── dtcwpt.cpp                       <- Unityビルド用コンパイル単位
 ├── dtcwpt_processor.h/.ipp          <- メインエンジン（DTCWPTProcessor）
+├── dtcwpt_topology.h/.ipp           <- 不変トポロジー値オブジェクト（Topology, BandDescriptor）
+├── dtcwpt_dual_tree_banks.h/.ipp    <- 密インデックス解析・合成フィルタバンク
 ├── dtcwpt_analysis_node.h/.ipp      <- 解析フィルタバンクノード
-├── dtcwpt_analysis_node_factory.h/.ipp <- ノードID別の解析ノード生成
-├── dtcwpt_analysis_scheduler.h/.ipp <- ストリーミング解析スケジューラ
 ├── dtcwpt_synthesis_node.h/.ipp     <- 合成フィルタバンクノード
 ├── dtcwpt_stateful_filter.h/.ipp    <- ステートフルFIRフィルタ
-├── dtcwpt_delay_buffer.h/.ipp       <- バンド間遅延補償バッファ
-├── dtcwpt_topology_limits.h         <- 最大深度定数（kSupportedMaxDepth = 12）
-├── dtcwpt_topology_planner.h/.ipp   <- 二分木トポロジーと処理順序の構築
+├── dtcwpt_delay_buffer.h/.ipp       <- インプレース遅延補償バッファ
 ├── dtcwpt_frequency_mapping.h/.ipp  <- グレイコード周波数対応API
 ├── dtcwpt_band_processor.h/.ipp     <- BandProcessorインターフェースとラムダ実装
 ├── dtcwpt_complex_utils.h/.ipp      <- Re/ImとMagnitude/Phaseの相互変換
-├── dtcwpt_filter_structs.h          <- フィルタ係数構造体
-└── dtcwpt_filter_coeffs.h           <- CDF 9/7およびKingsbury Q-shift係数
-tests/                               <- ユニットテスト（オプション）
+├── dtcwpt_filter_structs.h          <- フィルタ係数ビュー構造体
+└── dtcwpt_filter_coeffs.h           <- constexpr CDF 9/7およびKingsbury Q-shift係数
+sample_plugins/                      <- サンプルJUCEプラグイン（Morph, Gate, common）
+tests/                               <- コア仕様・プラグイン仕様・ベンチマーク（オプション）
 ```
 
 ## 導入方法
@@ -100,11 +101,11 @@ target_link_libraries(MyTarget PRIVATE dtcwpt)
 
 dtcwpt::DTCWPTProcessor processor;
 
-dtcwpt::TopologyConfig config;
-config.destinations = {"LLL", "LLH", "LHL", "LHH", "HLL", "HLH", "HHL", "HHH"};
-config.maxDepth = 12; // 省略時は上限値12
+const dtcwpt::Topology topology = dtcwpt::Topology::fullPacket(3);
+// パス一覧から構築する場合:
+// const auto topology = dtcwpt::Topology::fromPaths({"LLL", "LLH", "LHL", "LHH", "HLL", "HLH", "HHL", "HHH"});
 
-processor.prepareToPlay(sampleRate, maxBlockSize, config, numChannels);
+processor.prepareToPlay(sampleRate, maxBlockSize, topology, numChannels);
 
 // ホストのレイテンシー補償に設定するサンプル数
 int latency = processor.getLatency();
@@ -171,11 +172,11 @@ for (int ch = 0; ch < numChannels; ++ch) {
 
 #### 有効なトポロジーの規則と検証
 
-`TopologyConfig::destinations`には、二分ウェーブレットパケット木のリーフノードを`'L'`（ローパス）と`'H'`（ハイパス）からなるパス文字列で指定します。文字列の長さがそのノードの深度になり、許容する深度の上限は`TopologyConfig::maxDepth`（既定値`12`、設定可能範囲`1`〜`12`、フルパケット時最大4096バンド）で指定します。
+トポロジーは不変値オブジェクト`dtcwpt::Topology`で表現します。リーフノードは`'L'`（ローパス）と`'H'`（ハイパス）からなるパス文字列の列で指定し、`Topology::fromPaths()`、`Topology::tryFromPaths()`、`Topology::fullPacket()`、`Topology::waveletTree()`で構築します。文字列の長さがそのノードの深度になり、許容する深度の上限は`maxDepth`引数（既定値`Topology::kMaxDepth = 12`、設定可能範囲`1`〜`12`、フルパケット時最大4096バンド）で指定します。
 
-有効なトポロジーは、すべての内部ノードがLとHの2つの子を持ち、リーフノードが子を持たない完全な二分木のリーフ集合でなければなりません。`prepareToPlay()`は内部状態を構築する前にトポロジーを検証し、以下のいずれかに該当する場合は`std::invalid_argument`を送出して既存の準備済み状態をそのまま保持します。
+有効なトポロジーは、すべての内部ノードがLとHの2つの子を持ち、リーフノードが子を持たない完全な二分木のリーフ集合でなければなりません。以下のいずれかに該当する場合、`Topology::fromPaths()`は`std::invalid_argument`を送出し、`Topology::tryFromPaths()`は`std::nullopt`を返します。
 
-1. `destinations`が空である
+1. パス配列が空である
 2. 空文字列または`'L'`・`'H'`以外の文字を含むパスがある
 3. 重複したパスがある
 4. あるパスが別パスの祖先（プレフィックス）になっている
@@ -198,17 +199,9 @@ for (int ch = 0; ch < numChannels; ++ch) {
 不完全なリーフ:    {"LL", "H"}               // LにLHがない
 ```
 
-#### パス文字列とノードインデックス
+#### バンド記述子（BandDescriptor）
 
-内部のトポロジープランナは1-based二分木インデックス（ルートを`1`、Lの子を`2 * i`、Hの子を`2 * i + 1`）で各ノードを識別します。
-
-| パス | 経路 | 深度 | ノードインデックス |
-|---|---|---|---|
-| `"L"` | Root -> Low | 1 | 2 |
-| `"H"` | Root -> High | 1 | 3 |
-| `"LL"` | Root -> Low -> Low | 2 | 4 |
-| `"LH"` | Root -> Low -> High | 2 | 5 |
-| `"HLL"` | Root -> High -> Low -> Low | 3 | 12 |
+検証済みの`Topology`は、呼び出し側が指定した順序の密なインデックス（`0..numBands()-1`）で各リーフのメタデータを`BandDescriptor`として保持します。`BandProcessor::processAllBands()`には`BandData::descriptors`（`std::span<const BandDescriptor>`）として渡されるため、ユーザコードはパス文字列の再解析なしで深度、間引き率、正規化周波数範囲、最低域・最高域端フラグを参照できます。
 
 #### パス文字列と周波数の対応（グレイコード順）
 
@@ -220,18 +213,18 @@ for (int ch = 0; ch < numChannels; ++ch) {
 |---|---|---|---|---|---|---|---|---|
 | パス | `LLL` | `LLH` | `LHH` | `LHL` | `HHL` | `HHH` | `HLH` | `HLL` |
 
-最高域は`HHH`ではなく`HLL`になります。パス文字列から周波数を手計算せず、次の周波数マッピングAPIを利用してください。
+最高域は`HHH`ではなく`HLL`になります。パス文字列から周波数を手計算せず、次の周波数マッピングAPIまたは`BandDescriptor`を利用してください。
 
 ```cpp
 // 正規化周波数範囲（0.0 = DC, 1.0 = ナイキスト）
 dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL"); // {0.875, 1.0}
-auto rById = dtcwpt::getNormalizedFrequencyRange(12);                            // ノードID版
 
 // 同深度内での周波数順インデックス（0 = 最低域）
 std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL"); // 7
 
 // パス一覧を周波数順に並べ替える（第2引数trueで降順）
-dtcwpt::sortPathsByFrequency(config.destinations, /*descending=*/false);
+std::vector<std::string> paths = {"HLL", "LLL", "LLH"};
+dtcwpt::sortPathsByFrequency(paths, /*descending=*/false);
 
 // prepareToPlay()後: 各デスティネーションの正規化周波数範囲（バンドインデックス順）
 auto ranges = processor.getDestinationFrequencyRanges();
@@ -265,19 +258,13 @@ auto ranges = processor.getDestinationFrequencyRanges();
 
 #### サイドチェーン入力
 
-メイン入力と同じブロックのサイドチェーン信号を並列に解析し、サブバンド単位で両信号を参照できます。呼び出し方法は2通りあります。
+2引数の`processBlock()`にサイドチェーンバッファを渡すことで、メイン入力と並列に解析し、サブバンド単位で両信号を参照できます。`maxBlockSize`を超えるブロックでもメインと同期してチャンク分割処理されます。
 
 ```cpp
-// 方法1（推奨）: 2引数processBlock()で同時に渡す（maxBlockSizeを超えるブロックのチャンク分割にも対応）
 processor.processBlock(mainBuffer, &sidechainBuffer);
-
-// 方法2: processSidechain()を同一ブロックのprocessBlock()直前に呼ぶ
-// （サンプル数がメインと一致し、かつmaxBlockSize以下である必要がある）
-processor.processSidechain(sidechainBuffer);
-processor.processBlock(mainBuffer);
 ```
 
-方法2でサンプル数が`maxBlockSize`を超過した場合やメインと不一致の場合は、例外を投げずにそのブロックのサイドチェーンを無効としてフォールバックします。サイドチェーンのチャンネル数はメイン入力に合わせて自動調整（不足時は末尾チャンネルを複製、超過時は切り捨て）され、サイドチェーン未入力の区間を挟んだあともデシメーション位相がメインストリームへ自動で整合されます。
+`sidechain`が`nullptr`、チャンネル数0、またはサンプル数がメインと不一致の場合は、例外を送出せずそのブロックのサイドチェーンを無効として処理します。サイドチェーンのチャンネル数はメイン入力に合わせて自動調整（不足時は末尾チャンネルを複製、超過時は切り捨て）され、サイドチェーン未入力の区間を挟んだあともデシメーション位相がメインストリームへ自動で整合されます。
 
 `BandProcessor::processAllBands()`内では`BandData::hasSidechain`を確認して`sidechainBands`を参照します。
 
@@ -307,33 +294,57 @@ void processAllBands(dtcwpt::BandData& data) override {
 
 ```cpp
 void prepareToPlay(double sampleRate, int maxBlockSize,
-                   const TopologyConfig& config, int channelNum);
+                   const Topology& topology, int channelNum);
 void processBlock(juce::AudioBuffer<double>& buffer) noexcept;
 void processBlock(juce::AudioBuffer<double>& buffer,
                   const juce::AudioBuffer<double>* sidechain) noexcept;
-void processSidechain(juce::AudioBuffer<double>& sidechainBuffer) noexcept;
-int getLatency() const;
-int getTailLengthSamples() const;
+int getLatency() const noexcept;
+int getTailLengthSamples() const noexcept;
+const Topology& getTopology() const noexcept;
 std::vector<NormalizedFrequencyRange> getDestinationFrequencyRanges() const;
-void reset();
+void reset() noexcept;
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-- `prepareToPlay()`: `sampleRate > 0`、`maxBlockSize > 0`、`channelNum`が`1`または`2`、および有効な`config`を要求します。検証失敗時は`std::invalid_argument`を送出し、内部状態を変更しません。
+- `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および空でない有効な`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します。
 - `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。
-- `processSidechain()`: 直後の`processBlock(buffer)`用のサイドチェーンを登録します。サンプル数は`maxBlockSize`以下かつメインと一致する必要があります。
 - `getLatency()`: トポロジーの最大フィルタ経路遅延をサンプル数で返します。ホストの`maxBlockSize`には依存しません。
 - `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。
-- `getDestinationFrequencyRanges()`: `TopologyConfig::destinations`順の正規化周波数範囲を返します。メモリを確保するためオーディオスレッドでは呼ばないでください。
+- `getTopology()`: 現在の準備済み`Topology`への参照を返します。
+- `getDestinationFrequencyRanges()`: `Topology::bands()`順の正規化周波数範囲を返します。メモリを確保するためオーディオスレッドでは呼ばないでください。
 - `reset()`: 確保を行わずに全ストリーム状態をゼロ初期化し、登録済み`BandProcessor::reset()`も呼びます。オーディオ処理と並行に呼ばないでください。
-- `setBandProcessor()`: `BandProcessor`の所有権を取得します。準備完了済みであれば即座に`reset()`と`prepare()`を呼びます。オーディオ停止中に呼んでください。
+- `setBandProcessor()`: `BandProcessor`の所有権を取得します。準備完了済みであればコミット前に`prepare()`を呼び、成功後に差し替えて`reset()`を呼びます。オーディオ停止中に呼んでください。
 
-#### 設定・コールバック型
+#### トポロジー・コールバック型
 
 ```cpp
-struct TopologyConfig {
-    std::vector<std::string> destinations;
-    int maxDepth = topology_limits::kSupportedMaxDepth; // 12
+enum class BranchKind : std::uint8_t { root, lowChild, highChild };
+
+struct BandDescriptor {
+    int depth = 0;
+    int stride = 1;
+    NormalizedFrequencyRange frequencyRange{};
+    std::uint64_t frequencyOrderIndex = 0;
+    bool isLowestFrequencyBand = false;
+    bool isHighestFrequencyBand = false;
+    std::string path;
+};
+
+class Topology {
+public:
+    static constexpr int kMaxDepth = 12;
+    static Topology fromPaths(std::span<const std::string> paths, int maxDepth = kMaxDepth);
+    static std::optional<Topology> tryFromPaths(std::span<const std::string> paths,
+                                                int maxDepth = kMaxDepth) noexcept;
+    static Topology fullPacket(int depth);
+    static Topology waveletTree(int depth);
+
+    std::span<const BandDescriptor> bands() const noexcept;
+    int numBands() const noexcept;
+    int numInternalNodes() const noexcept;
+    int maxDepth() const noexcept;
+    bool empty() const noexcept;
+    std::vector<std::string> paths() const;
 };
 
 struct ChannelBandView {
@@ -350,7 +361,7 @@ struct BandData {
     int numChannels = 0;
     int numBands = 0;
     bool hasSidechain = false;
-    const std::vector<int>* destinationIds = nullptr;         // バンド順のノードID
+    std::span<const BandDescriptor> descriptors;              // バンド順のメタデータビュー
 };
 
 class BandProcessor {
@@ -369,33 +380,31 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^最小デスティネーションレベル)`）です。`BandData`のポインタはプロセッサ内部バッファへのゼロコピー参照です。
+`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^最小デスティネーションレベル)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。
 
 #### 複素変換・周波数マッピングユーティリティ
 
 ```cpp
 void complexToMagPhase(const double* re, const double* im,
-                       double* mag, double* phase, size_t n);
+                       double* mag, double* phase, size_t n) noexcept;
 void magPhaseToComplex(const double* mag, const double* phase,
-                       double* re, double* im, size_t n);
+                       double* re, double* im, size_t n) noexcept;
 
 struct NormalizedFrequencyRange {
     double lo = 0.0; // 下端（0.0 = DC）
     double hi = 1.0; // 上端（1.0 = ナイキスト）
 };
 
-NormalizedFrequencyRange getNormalizedFrequencyRange(const std::string& path) noexcept;
-NormalizedFrequencyRange getNormalizedFrequencyRange(int nodeId) noexcept;
-std::uint64_t getFrequencyOrderIndex(const std::string& path) noexcept;
-std::uint64_t getFrequencyOrderIndex(int nodeId) noexcept;
+NormalizedFrequencyRange getNormalizedFrequencyRange(std::string_view path) noexcept;
+std::uint64_t getFrequencyOrderIndex(std::string_view path) noexcept;
 void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = false);
 ```
 
-`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`・`im == phase`のインプレース呼び出しに対応しています。周波数マッピング関数は`sortPathsByFrequency()`を除きすべて`noexcept`かつメモリ非確保です。
+`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しています。周波数マッピング関数は`sortPathsByFrequency()`を除きすべて`noexcept`かつメモリ非確保です。
 
 ## テスト
 
-`tests/`ディレクトリにCMakeベースのユニットテストスイートが含まれています。次のコマンドでビルドと実行を行えます。
+`tests/`ディレクトリにCMakeベースの仕様テストスイートが含まれており、`dtcwpt_core_tests`（コアDSP仕様）、`dtcwpt_plugin_tests`（サンプルプラグインおよびリアルタイム共通部品仕様）、`dtcwpt_benchmarks`（性能計測専用）の3ターゲットに分かれています。次のコマンドでビルドと実行を行えます。
 
 ```bash
 cmake -B build -S tests
@@ -403,11 +412,11 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`tests/CMakeLists.txt`は以下の優先順でJUCEを自動探索します。
+`cmake/FindOrFetchJUCE.cmake`は以下の優先順でJUCEを自動探索します。
 
 1. システムにインストールされたJUCE（CMakeの`find_package(JUCE)`）
-2. リポジトリ直下の`JUCE`（`tests/CMakeLists.txt`からは`../JUCE`として参照。gitサブモジュール等のローカル配置）
-3. 上記が見つからない場合、CMakeの`FetchContent`でJUCE8.0.12を自動取得
+2. リポジトリ直下の`JUCE`（gitサブモジュール等のローカル配置）
+3. 上記が見つからない場合、CMakeの`FetchContent`でJUCE8.0.18-securityを自動取得
 
 ## 技術的詳細と参考文献
 
@@ -423,9 +432,9 @@ Dual-Tree Complex Wavelet Transform（DT-CWT）[1]は、近似ヒルベルト対
 
 | 対象ノード | フィルタ | 解析タップ数（h0 / h1） | 合成タップ数（g0 / g1） |
 |---|---|---|---|
-| Level 1（ルート、nodeId = 1） | CDF 9/7双直交（`CDF_RE` / `CDF_IM`） | 10 / 8 | 8 / 10 |
-| Level >= 2の偶数ノード（L分岐） | Kingsbury Q-shift（`QSHIFT14_RE` / `QSHIFT14_IM`） | 14 / 14 | 14 / 14 |
-| Level >= 2の奇数ノード（H分岐のパケット展開） | `PACKET`（`QSHIFT14_RE`と同一係数） | 14 / 14 | 14 / 14 |
+| ルート（`BranchKind::root`、Level 1） | CDF 9/7双直交（`CDF_RE` / `CDF_IM`） | 10 / 8 | 8 / 10 |
+| L子ノード（`BranchKind::lowChild`、Level >= 2） | Kingsbury Q-shift（`QSHIFT14_RE` / `QSHIFT14_IM`） | 14 / 14 | 14 / 14 |
+| H子ノード（`BranchKind::highChild`、Level >= 2） | `PACKET`（`QSHIFT14_RE`と同一係数） | 14 / 14 | 14 / 14 |
 
 #### 完全再構成条件
 
