@@ -24,7 +24,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 #### Key Features
 
-- Arbitrary valid binary tree topologies up to depth 12 (up to 4096 bands for a full packet), including full packet, wavelet tree, and mixed-depth trees
+- Arbitrary valid binary tree topologies up to depth 12 (up to 4096 bands for a full packet), including full packet, octave-band, and mixed-depth trees
 - Perfect reconstruction for any valid topology with automatic inter-band delay compensation before band processing
 - Streaming execution independent of host buffer size (work per call scales proportionally with block length; blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
 - Per-band and cross-band processing via `BandProcessor` and `makeLambdaProcessor()`
@@ -49,13 +49,13 @@ dtcwpt/                              <- JUCE module root
 ├── dtcwpt.h                         <- Master header and JUCE module declaration
 ├── dtcwpt.cpp                       <- Unity-build compilation unit
 ├── dtcwpt_processor.h/.ipp          <- Main engine (DTCWPTProcessor)
-├── dtcwpt_topology.h/.ipp           <- Immutable Topology value object & BandDescriptor
+├── dtcwpt_topology.h/.ipp           <- Immutable frequency-ordered Topology & BandDescriptor
+├── dtcwpt_filter_bank_plan.h/.ipp   <- Internal filter-bank execution plan from Topology
 ├── dtcwpt_dual_tree_banks.h/.ipp    <- Dense-indexed analysis and synthesis filter banks
 ├── dtcwpt_analysis_node.h/.ipp      <- Analysis filter-bank node
 ├── dtcwpt_synthesis_node.h/.ipp     <- Synthesis filter-bank node
 ├── dtcwpt_stateful_filter.h/.ipp    <- Stateful FIR filter
 ├── dtcwpt_delay_buffer.h/.ipp       <- In-place inter-band delay compensation buffer
-├── dtcwpt_frequency_mapping.h/.ipp  <- Gray-code frequency mapping API
 ├── dtcwpt_band_processor.h/.ipp     <- BandProcessor interface and lambda adapter
 ├── dtcwpt_complex_utils.h/.ipp      <- Re/Im and Magnitude/Phase conversions
 ├── dtcwpt_filter_structs.h          <- Filter coefficient view structure
@@ -102,8 +102,8 @@ Without a registered `BandProcessor`, `DTCWPTProcessor` operates as a perfect-re
 dtcwpt::DTCWPTProcessor processor;
 
 const dtcwpt::Topology topology = dtcwpt::Topology::fullPacket(3);
-// Or construct explicitly from leaf paths:
-// const auto topology = dtcwpt::Topology::fromPaths({"LLL", "LLH", "LHL", "LHH", "HLL", "HLH", "HHL", "HHH"});
+// Or construct explicitly from low-to-high band depths:
+// const auto topology = dtcwpt::Topology::fromBandDepths({3, 3, 2, 1});
 
 processor.prepareToPlay(sampleRate, maxBlockSize, topology, numChannels);
 
@@ -171,79 +171,70 @@ for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
 }
 ```
 
-## Topology and Frequency Mapping
+## Topology and Band Layout
 
-#### Valid Topology Rules and Validation
+#### Valid Topology Rules and Construction
 
-A tree topology is represented by the immutable value object `dtcwpt::Topology`. Construct one from leaf path strings of `'L'` (low-pass) and `'H'` (high-pass) using `Topology::fromPaths()`, `Topology::tryFromPaths()`, `Topology::fullPacket()`, or `Topology::waveletTree()`. Each string's length is the node's depth; the maximum allowed depth is controlled by `maxDepth` (default `Topology::kMaxDepth = 12`, valid range `1` to `12`, up to 4096 bands for a full packet).
+A frequency partition is represented by the immutable value object `dtcwpt::Topology`. Each band covers a dyadic subinterval of `[0, 1]` (DC to Nyquist) with no gaps or overlaps, and band indices are always ordered from lowest to highest frequency (`0` is the lowest band and `numBands() - 1` is the highest band). Spectral inversion from 2:1 decimation after high-pass filtering and internal filter-bank wiring are handled automatically, so callers never manage filter paths.
 
-A valid topology must be the complete leaf set of a full binary tree where every internal node has both an `L` child and an `H` child and leaf nodes have no children. If any of the following hold, `Topology::fromPaths()` throws `std::invalid_argument` and `Topology::tryFromPaths()` returns `std::nullopt`:
+A default-constructed `Topology` represents a depth-1 two-band split (`{1, 1}`); empty or invalid topologies are unrepresentable. Construct or transform topologies with:
 
-1. The path list is empty
-2. Any path is empty or contains characters other than `'L'` and `'H'`
-3. Duplicate paths exist
-4. One path is an ancestor (prefix) of another path
-5. Any internal node is missing either its `L` or `H` child
-6. `maxDepth` is outside `1` to `12`, or the deepest path exceeds `maxDepth`
+- `Topology::fullPacket(depth)`: uniform full-packet split at `depth` (`1` to `12`, $2^{\text{depth}}$ bands)
+- `Topology::octaveBand(depth)`: recursive low-frequency octave split with depths `{depth, depth, depth - 1, ..., 1}` (`depth + 1` bands)
+- `Topology::fromBandDepths(depthsLowToHigh)` / `Topology::tryFromBandDepths(depthsLowToHigh)`: construct from a low-to-high sequence of band depths
+- `withBandSplit(bandIndex)`: returns a new `Topology` with the specified band split into lower and upper halves (`std::nullopt` if out of range or already at depth 12)
+- `withBandsMerged(target)`: returns a new `Topology` merging all bands contained in `target` into a single band (`std::nullopt` if `target.depth == 0`, `target` is already a band, or no bands match)
 
-Valid topology examples:
+A band-depth sequence is valid if and only if every depth `d` is in `1` to `12`, the length is in `2` to `4096`, each band's width $2^{12 - d}$ (in units of $2^{-12}$) aligns to a multiple of itself as cumulative positions advance from `0`, and the total width equals `4096`. Otherwise, `fromBandDepths()` throws `std::invalid_argument` and `tryFromBandDepths()` returns `std::nullopt`.
+
+Valid band-depth examples:
 
 ```text
-Depth-2 full packet:  {"LL", "LH", "HL", "HH"}
-Mixed-depth tree:     {"L", "HL", "HH"}
-Depth-3 wavelet tree: {"LLL", "LLH", "LH", "H"}
+Depth-2 full packet:  {2, 2, 2, 2}      // fullPacket(2)
+Mixed-depth tree:     {1, 2, 2}         // [0, 1/2), [1/2, 3/4), [3/4, 1)
+Depth-3 octave bands: {3, 3, 2, 1}      // octaveBand(3)
 ```
 
-Invalid topology examples:
+Invalid band-depth examples:
 
 ```text
-Missing sibling:   {"L", "HL"}               // H is missing HH
-Ancestor overlap:  {"L", "LL", "LH", "H"}    // L is both a leaf and an internal node
-Incomplete leaves: {"LL", "H"}               // L is missing LH
+Too few bands:      {1}               // total width is less than 4096
+Incomplete sum:     {1, 2}            // total width is 3072, not 4096
+Dyadic misalignment:{2, 1, 2}         // depth-1 band starts at 1024, not a multiple of 2048
+Overflowing sum:    {2, 2, 2, 2, 2}   // total width exceeds 4096
+```
+
+Construction and editing example:
+
+```cpp
+const auto uniform = dtcwpt::Topology::fullPacket(3);
+const auto octaves = dtcwpt::Topology::octaveBand(6);
+const auto custom = dtcwpt::Topology::fromBandDepths({3, 3, 2, 1});
+
+const auto refined = custom.withBandSplit(3);                       // split highest band [1/2, 1)
+const auto coarse = uniform.withBandsMerged(dtcwpt::BandDescriptor{1, 1}); // merge 4 bands in [1/2, 1)
+
+for (const auto& band : octaves.bands()) {
+    const auto range = band.frequencyRange();
+    // [range.lo * nyquist, range.hi * nyquist], decimation factor band.stride()
+}
 ```
 
 #### Band Descriptors
 
-A validated `Topology` stores per-band metadata as dense `BandDescriptor` entries in caller-specified order (`0..numBands()-1`). Inside `BandProcessor::processAllBands()`, `BandData::descriptors` (`std::span<const BandDescriptor>`) exposes each band's depth, decimation stride, normalized frequency range, frequency-order index, and lowest/highest edge flags directly with zero string parsing.
-
-#### Path Strings and Frequency Order (Gray-Code Order)
-
-Lexicographical order of path strings does not match frequency order. Because 2:1 decimation after a high-pass filter inverts the subband spectrum, passing through `H` swaps the lower and upper halves of all descendant branches. Walking from the root with an inversion flag starting off, `L` selects the lower half and `H` the upper half when not inverted, whereas `L` selects the upper half and `H` the lower half when inverted; each `H` toggles the flag.
-
-For a depth-3 full packet at 48 kHz (3 kHz per band), the bands ordered from lowest to highest frequency are:
-
-| Frequency Band | 0-3 kHz | 3-6 kHz | 6-9 kHz | 9-12 kHz | 12-15 kHz | 15-18 kHz | 18-21 kHz | 21-24 kHz |
-|---|---|---|---|---|---|---|---|---|
-| Path | `LLL` | `LLH` | `LHH` | `LHL` | `HHL` | `HHH` | `HLH` | `HLL` |
-
-The highest band is `HLL`, not `HHH`. Instead of computing frequencies manually from path strings, use the frequency mapping API or `BandDescriptor`:
-
-```cpp
-// Normalized frequency range (0.0 = DC, 1.0 = Nyquist)
-dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL"); // {0.875, 1.0}
-
-// Frequency-order index within the same depth (0 = lowest band)
-std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL"); // 7
-
-// Sort paths by frequency (pass true as second argument for descending order)
-std::vector<std::string> paths = {"HLL", "LLL", "LLH"};
-dtcwpt::sortPathsByFrequency(paths, /*descending=*/false);
-
-// After prepareToPlay(): normalized frequency range per destination in band-index order
-auto ranges = processor.getDestinationFrequencyRanges();
-```
+`BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth` (`1` to `12` for valid bands). Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
 
 ## Subband Processing and Sidechain
 
 #### Processing Pipeline
 
-`DTCWPTProcessor` processes audio through four fixed stages. Delay compensation equalizes the total analysis-plus-synthesis path delay across leaves of different depths so perfect reconstruction holds (this differs from analysis-only group delay; per-coefficient causal timestamps follow `BandData::inputStartSample` and `BandDescriptor::stride`).
+`DTCWPTProcessor` processes audio through four fixed stages. Delay compensation equalizes the total analysis-plus-synthesis path delay across bands of different depths so perfect reconstruction holds (this differs from analysis-only group delay; per-coefficient causal timestamps follow `BandData::inputStartSample` and `BandDescriptor::stride()`).
 
 ```text
 Input -> [Analysis] -> [Delay Compensation] -> [Band Processing] -> [Synthesis] -> Output
 ```
 
-1. Analysis: Decomposes the input into destination subbands through the dual-tree (Re/Im) filter banks.
+1. Analysis: Decomposes the input into subbands through the dual-tree (Re/Im) filter banks.
 2. Delay Compensation: Automatically aligns every subband to the longest filter path delay.
 3. Band Processing: Invokes the registered `BandProcessor` (pass-through when none is set).
 4. Synthesis: Reconstructs the signal from the processed subbands and averages the Re and Im tree outputs.
@@ -304,73 +295,68 @@ void processBlock(juce::AudioBuffer<double>& buffer,
 int getLatency() const noexcept;
 int getTailLengthSamples() const noexcept;
 const Topology& getTopology() const noexcept;
-std::vector<NormalizedFrequencyRange> getDestinationFrequencyRanges() const;
 void reset() noexcept;
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-- `prepareToPlay()`: Requires a finite positive `sampleRate`, `maxBlockSize > 0`, `channelNum > 0`, and a non-empty valid `topology`. On validation, allocation, or registered `BandProcessor::prepare()` failure, throws without modifying existing prepared state (preserving a registered `BandProcessor`'s own prior state requires that custom `BandProcessor::prepare()` implementations also provide strong exception safety).
+- `prepareToPlay()`: Requires a finite positive `sampleRate`, `maxBlockSize > 0`, `channelNum > 0`, and a `topology`. On validation, allocation, or registered `BandProcessor::prepare()` failure, throws without modifying existing prepared state (preserving a registered `BandProcessor`'s own prior state requires that custom `BandProcessor::prepare()` implementations also provide strong exception safety).
 - `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks.
 - `getLatency()`: Returns the maximum filter-path delay of the topology in samples, independent of host `maxBlockSize`.
 - `getTailLengthSamples()`: Returns the filter-bank tail length in samples.
 - `getTopology()`: Returns a const reference to the currently prepared `Topology`.
-- `getDestinationFrequencyRanges()`: Returns normalized frequency ranges in `Topology::bands()` order. Allocates memory; do not call on the audio thread.
 - `reset()`: Zero-initializes all streaming state without allocating and calls `BandProcessor::reset()` if registered. Do not call concurrently with audio processing.
 - `setBandProcessor()`: Takes ownership of a `BandProcessor`. If already prepared, calls `prepare()` before committing ownership and then calls `reset()`. Call while audio processing is stopped.
 
 #### Topology and Callback Types
 
 ```cpp
-enum class BranchKind : std::uint8_t { root, lowChild, highChild };
+struct NormalizedFrequencyRange {
+    double lo = 0.0; // lower edge (0.0 = DC)
+    double hi = 0.0; // upper edge (1.0 = Nyquist)
 
-struct InternalNode {
-    int depth = 0;
-    BranchKind branch = BranchKind::root;
-    int parentIndex = -1;
-    int lowChildIndex = -1;
-    int highChildIndex = -1;
-    bool lowIsLeaf = false;
-    bool highIsLeaf = false;
-
-    bool operator==(const InternalNode&) const noexcept = default;
+    constexpr bool operator==(const NormalizedFrequencyRange& other) const noexcept;
 };
 
 struct BandDescriptor {
-    int depth = 0;
-    int stride = 1;
-    NormalizedFrequencyRange frequencyRange{};
-    std::uint64_t frequencyOrderIndex = 0;
-    bool isLowestFrequencyBand = false;
-    bool isHighestFrequencyBand = false;
-    std::string path;
+    static constexpr int kMaxDepth = 12;
 
-    bool operator==(const BandDescriptor&) const noexcept;
+    std::uint16_t frequencyIndex = 0; // low-to-high index within depth (0 = lowest)
+    std::uint8_t depth = 0;           // split depth (1..12 for valid bands)
+
+    constexpr bool isValid() const noexcept;
+    constexpr int stride() const noexcept;
+    constexpr NormalizedFrequencyRange frequencyRange() const noexcept;
+    constexpr bool isLowestFrequencyBand() const noexcept;
+    constexpr bool isHighestFrequencyBand() const noexcept;
+    constexpr BandDescriptor lowerHalf() const noexcept;
+    constexpr BandDescriptor upperHalf() const noexcept;
+    constexpr bool contains(BandDescriptor other) const noexcept;
+
+    friend constexpr bool operator==(const BandDescriptor&, const BandDescriptor&) noexcept = default;
 };
 
 class Topology {
 public:
-    static constexpr int kMaxDepth = 12;
-    static Topology fromPaths(std::span<const std::string> paths, int maxDepth = kMaxDepth);
-    static Topology fromPaths(const std::vector<std::string>& paths, int maxDepth = kMaxDepth);
-    static Topology fromPaths(std::initializer_list<std::string> paths, int maxDepth = kMaxDepth);
-    static std::optional<Topology> tryFromPaths(std::span<const std::string> paths,
-                                                int maxDepth = kMaxDepth) noexcept;
-    static std::optional<Topology> tryFromPaths(const std::vector<std::string>& paths,
-                                                int maxDepth = kMaxDepth) noexcept;
-    static std::optional<Topology> tryFromPaths(std::initializer_list<std::string> paths,
-                                                int maxDepth = kMaxDepth) noexcept;
+    static constexpr int kMaxDepth = BandDescriptor::kMaxDepth;
+    static constexpr int kMaxBands = 1 << kMaxDepth;
+
+    Topology() noexcept = default; // default: 2 half-bands ({1, 1})
+
     static Topology fullPacket(int depth);
-    static Topology waveletTree(int depth);
+    static Topology octaveBand(int depth);
+    static Topology fromBandDepths(std::span<const int> depthsLowToHigh);
+    static Topology fromBandDepths(std::initializer_list<int> depthsLowToHigh);
+    static std::optional<Topology> tryFromBandDepths(std::span<const int> depthsLowToHigh) noexcept;
 
     std::span<const BandDescriptor> bands() const noexcept;
-    std::span<const InternalNode> internalNodes() const noexcept;
     int numBands() const noexcept;
-    int numInternalNodes() const noexcept;
     int maxDepth() const noexcept;
-    bool empty() const noexcept;
-    std::vector<std::string> paths() const;
-    bool operator==(const Topology& other) const noexcept;
-    bool operator!=(const Topology& other) const noexcept;
+    int minDepth() const noexcept;
+
+    std::optional<Topology> withBandSplit(int bandIndex) const;
+    std::optional<Topology> withBandsMerged(BandDescriptor target) const;
+
+    friend bool operator==(const Topology& a, const Topology& b) noexcept;
 };
 
 struct ChannelBandView {
@@ -387,7 +373,7 @@ struct BandData {
     int numChannels = 0;
     int numBands = 0;
     bool hasSidechain = false;
-    std::span<const BandDescriptor> descriptors;              // per-band metadata in band order
+    std::span<const BandDescriptor> descriptors;              // per-band metadata from lowest to highest frequency
 };
 
 class BandProcessor {
@@ -406,29 +392,20 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDestinationLevel)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers.
+In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers.
 
-#### Complex Conversion and Frequency Mapping Utilities
+#### Complex Conversion Utilities
 
 ```cpp
 void complexToMagPhase(const double* re, const double* im,
                        double* mag, double* phase, size_t n) noexcept;
 void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n) noexcept;
-
-struct NormalizedFrequencyRange {
-    double lo = 0.0; // lower edge (0.0 = DC)
-    double hi = 1.0; // upper edge (1.0 = Nyquist)
-};
-
-NormalizedFrequencyRange getNormalizedFrequencyRange(std::string_view path) noexcept;
-std::uint64_t getFrequencyOrderIndex(std::string_view path) noexcept;
-void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = false);
 ```
 
-`complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`). All frequency mapping functions except `sortPathsByFrequency()` are `noexcept` and allocation-free.
+`complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`) and are `noexcept` and allocation-free.
 
-`sample_plugins/` contains two JUCE sample plugins (`DtcwptMorph` and `DtcwptGate`) built on top of `dtcwpt` and shared utilities under `sample_plugins/common/`. Plugin state is persisted in a checksummed framed format (`stateVersion = 2`) and intentionally does not load pre-refactor unframed state blobs from v0.1.1 or earlier.
+`sample_plugins/` contains two JUCE sample plugins (`DtcwptMorph` and `DtcwptGate`) built on top of `dtcwpt` and shared utilities under `sample_plugins/common/`. Plugin state is persisted in a checksummed framed format (`stateVersion = 3`) and intentionally does not load state blobs from `stateVersion = 2` or earlier.
 
 ## Testing
 
@@ -456,13 +433,13 @@ The Dual-Tree Complex Wavelet Transform (DT-CWT) [1] mitigates shift variance by
 
 #### Filter Coefficients
 
-The implementation selects filter sets based on tree level and node position. At Level 1, the imaginary tree has a 1-sample delay; at Level >= 2 on L-branches, a half-sample delay difference between the real and imaginary trees produces the approximate 90-degree phase shift required for the Hilbert pair.
+The implementation selects filter sets based on tree level and node position. At Level 1, the imaginary tree has a 1-sample delay; at Level >= 2 on low-pass child branches, a half-sample delay difference between the real and imaginary trees produces the approximate 90-degree phase shift required for the Hilbert pair.
 
 | Target Node | Filter Set | Analysis Taps (h0 / h1) | Synthesis Taps (g0 / g1) |
 |---|---|---|---|
-| Root (`BranchKind::root`, Level 1) | CDF 9/7 biorthogonal (`CDF_RE` / `CDF_IM`) | 10 / 8 | 8 / 10 |
-| L-branch (`BranchKind::lowChild`, Level >= 2) | Kingsbury Q-shift (`QSHIFT14_RE` / `QSHIFT14_IM`) | 14 / 14 | 14 / 14 |
-| H-branch (`BranchKind::highChild`, Level >= 2) | `PACKET` (identical coefficients to `QSHIFT14_RE`) | 14 / 14 | 14 / 14 |
+| Root (Level 1) | CDF 9/7 biorthogonal (`CDF_RE` / `CDF_IM`) | 10 / 8 | 8 / 10 |
+| Low-pass child (Level >= 2) | Kingsbury Q-shift (`QSHIFT14_RE` / `QSHIFT14_IM`) | 14 / 14 | 14 / 14 |
+| High-pass child (Level >= 2) | `PACKET` (identical coefficients to `QSHIFT14_RE`) | 14 / 14 | 14 / 14 |
 
 #### Perfect Reconstruction Conditions
 

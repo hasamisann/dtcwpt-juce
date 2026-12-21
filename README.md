@@ -24,7 +24,7 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 #### 主な特徴
 
-- 最大深度12（フルパケット時最大4096バンド）までの任意の有効な二分木トポロジー（フルパケット、ウェーブレットツリー、混合深度）
+- 最大深度12（フルパケット時最大4096バンド）までの任意の有効な二分木トポロジー（フルパケット、オクターブ帯域分割、混合深度）
 - 任意の有効トポロジーに対する完全再構成と、バンド処理前の自動バンド間遅延補償
 - ホストバッファサイズに依存しないストリーミング処理（処理量は渡したブロック長に比例して均等配分され、`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割）
 - `BandProcessor`インターフェースおよび`makeLambdaProcessor()`による帯域単位・クロスバンド処理
@@ -49,13 +49,13 @@ dtcwpt/                              <- JUCEモジュールルート
 ├── dtcwpt.h                         <- マスターヘッダとJUCEモジュール宣言
 ├── dtcwpt.cpp                       <- Unityビルド用コンパイル単位
 ├── dtcwpt_processor.h/.ipp          <- メインエンジン（DTCWPTProcessor）
-├── dtcwpt_topology.h/.ipp           <- 不変トポロジー値オブジェクト（Topology, BandDescriptor）
+├── dtcwpt_topology.h/.ipp           <- 周波数順の不変トポロジー値オブジェクト（Topology, BandDescriptor）
+├── dtcwpt_filter_bank_plan.h/.ipp   <- 周波数順トポロジーからの内部フィルタバンク実行計画
 ├── dtcwpt_dual_tree_banks.h/.ipp    <- 密インデックス解析・合成フィルタバンク
 ├── dtcwpt_analysis_node.h/.ipp      <- 解析フィルタバンクノード
 ├── dtcwpt_synthesis_node.h/.ipp     <- 合成フィルタバンクノード
 ├── dtcwpt_stateful_filter.h/.ipp    <- ステートフルFIRフィルタ
 ├── dtcwpt_delay_buffer.h/.ipp       <- インプレース遅延補償バッファ
-├── dtcwpt_frequency_mapping.h/.ipp  <- グレイコード周波数対応API
 ├── dtcwpt_band_processor.h/.ipp     <- BandProcessorインターフェースとラムダ実装
 ├── dtcwpt_complex_utils.h/.ipp      <- Re/ImとMagnitude/Phaseの相互変換
 ├── dtcwpt_filter_structs.h          <- フィルタ係数ビュー構造体
@@ -102,8 +102,8 @@ target_link_libraries(MyTarget PRIVATE dtcwpt)
 dtcwpt::DTCWPTProcessor processor;
 
 const dtcwpt::Topology topology = dtcwpt::Topology::fullPacket(3);
-// パス一覧から構築する場合:
-// const auto topology = dtcwpt::Topology::fromPaths({"LLL", "LLH", "LHL", "LHH", "HLL", "HLH", "HHL", "HHH"});
+// 低域から高域への深さ列から構築する場合:
+// const auto topology = dtcwpt::Topology::fromBandDepths({3, 3, 2, 1});
 
 processor.prepareToPlay(sampleRate, maxBlockSize, topology, numChannels);
 
@@ -171,79 +171,70 @@ for (int offset = 0; offset < totalSamples; offset += maxBlockSize) {
 }
 ```
 
-## トポロジーと周波数対応
+## トポロジーと帯域構成
 
-#### 有効なトポロジーの規則と検証
+#### 有効なトポロジーの規則と構築
 
-トポロジーは不変値オブジェクト`dtcwpt::Topology`で表現します。リーフノードは`'L'`（ローパス）と`'H'`（ハイパス）からなるパス文字列の列で指定し、`Topology::fromPaths()`、`Topology::tryFromPaths()`、`Topology::fullPacket()`、`Topology::waveletTree()`で構築します。文字列の長さがそのノードの深度になり、許容する深度の上限は`maxDepth`引数（既定値`Topology::kMaxDepth = 12`、設定可能範囲`1`〜`12`、フルパケット時最大4096バンド）で指定します。
+トポロジーは不変値オブジェクト`dtcwpt::Topology`で表現します。各帯域はDCからナイキスト周波数までの区間`[0, 1]`を低域から高域の順に隙間なく覆う二進分割として定義され、帯域番号は常に低域から高域の順（`0`が最低域、`numBands() - 1`が最高域）に並びます。ハイパスフィルタ後の2:1間引きに伴うスペクトル反転とフィルタバンクの結線は内部で自動的に解決されるため、利用者がフィルタ経路を意識する必要はありません。
 
-有効なトポロジーは、すべての内部ノードがLとHの2つの子を持ち、リーフノードが子を持たない完全な二分木のリーフ集合でなければなりません。以下のいずれかに該当する場合、`Topology::fromPaths()`は`std::invalid_argument`を送出し、`Topology::tryFromPaths()`は`std::nullopt`を返します。
+`Topology`は既定構築で深さ1の2等分（`{1, 1}`）を表し、空のトポロジーや無効なトポロジーは構築できません。構築には次のファクトリと変換関数を使います。
 
-1. パス配列が空である
-2. 空文字列または`'L'`・`'H'`以外の文字を含むパスがある
-3. 重複したパスがある
-4. あるパスが別パスの祖先（プレフィックス）になっている
-5. いずれかの内部ノードでLまたはHの片方の子が欠けている
-6. `maxDepth`が`1`〜`12`の範囲外、または最も深いパスの長さが`maxDepth`を超えている
+- `Topology::fullPacket(depth)`: 深さ`depth`（`1`〜`12`）の等幅フルパケット分割（$2^{\text{depth}}$帯域）
+- `Topology::octaveBand(depth)`: 低域側を再帰的に分割するオクターブ帯域分割（深さ列`{depth, depth, depth - 1, ..., 1}`、`depth + 1`帯域）
+- `Topology::fromBandDepths(depthsLowToHigh)` / `Topology::tryFromBandDepths(depthsLowToHigh)`: 低域から高域への各帯域の深さ列から構築
+- `withBandSplit(bandIndex)`: 指定帯域を低域半分・高域半分の2帯域に分割した新しい`Topology`を返す（範囲外または深さ12なら`std::nullopt`）
+- `withBandsMerged(target)`: `target`に含まれるすべての帯域を`target`の1帯域へ統合した新しい`Topology`を返す（`target.depth == 0`、`target`が既存の帯域、または範囲に一致する帯域がない場合は`std::nullopt`）
 
-有効なトポロジーの例を次に示します。
+深さ列が有効である条件は、すべての深さ`d`が`1`〜`12`の範囲内にあり、要素数が`2`〜`4096`で、各帯域の幅$2^{12 - d}$（$2^{-12}$単位の整数）を先頭から累積したとき各帯域の開始位置が自身の幅の倍数に揃い、最終的な合計が`4096`に一致することです。条件を満たさない場合、`fromBandDepths()`は`std::invalid_argument`を送出し、`tryFromBandDepths()`は`std::nullopt`を返します。
+
+有効な深さ列の例を次に示します。
 
 ```text
-深度2のフルパケット:       {"LL", "LH", "HL", "HH"}
-混合深度ツリー:            {"L", "HL", "HH"}
-深度3のウェーブレット木:   {"LLL", "LLH", "LH", "H"}
+深度2のフルパケット:       {2, 2, 2, 2}      // fullPacket(2)
+混合深度ツリー:            {1, 2, 2}         // [0, 1/2), [1/2, 3/4), [3/4, 1)
+深度3のオクターブ帯域分割: {3, 3, 2, 1}      // octaveBand(3)
 ```
 
-無効なトポロジーの例を次に示します。
+無効な深さ列の例を次に示します。
 
 ```text
-兄弟ノードの欠落:  {"L", "HL"}               // HにHHがない
-祖先との重複:      {"L", "LL", "LH", "H"}    // Lがリーフと内部ノードを兼ねている
-不完全なリーフ:    {"LL", "H"}               // LにLHがない
+要素不足:        {1}               // 合計が4096に満たない
+合計不一致:      {1, 2}            // 合計が3072で4096に一致しない
+二進境界のずれ:  {2, 1, 2}         // 2番目の深さ1帯域が位置1024から始まり幅2048の倍数でない
+合計超過:        {2, 2, 2, 2, 2}   // 合計が4096を超える
+```
+
+構築と編集の例を次に示します。
+
+```cpp
+const auto uniform = dtcwpt::Topology::fullPacket(3);
+const auto octaves = dtcwpt::Topology::octaveBand(6);
+const auto custom = dtcwpt::Topology::fromBandDepths({3, 3, 2, 1});
+
+const auto refined = custom.withBandSplit(3);                       // 最高域[1/2, 1)を2分割
+const auto coarse = uniform.withBandsMerged(dtcwpt::BandDescriptor{1, 1}); // [1/2, 1)の4帯域を統合
+
+for (const auto& band : octaves.bands()) {
+    const auto range = band.frequencyRange();
+    // range.lo * nyquist 〜 range.hi * nyquist, 間引き率 band.stride()
+}
 ```
 
 #### バンド記述子（BandDescriptor）
 
-検証済みの`Topology`は、呼び出し側が指定した順序の密なインデックス（`0..numBands()-1`）で各リーフのメタデータを`BandDescriptor`として保持します。`BandProcessor::processAllBands()`には`BandData::descriptors`（`std::span<const BandDescriptor>`）として渡されるため、ユーザコードはパス文字列の再解析なしで深度、間引き率、正規化周波数範囲、最低域・最高域端フラグを参照できます。
-
-#### パス文字列と周波数の対応（グレイコード順）
-
-パス文字列の辞書順は周波数順と一致しません。ハイパスフィルタ後の2:1間引きでサブバンドのスペクトルが反転するため、Hを1回通過するたびにその下位にあるLとHの高低が入れ替わります。根からパスを辿るとき、反転フラグがオフの間はLが下半分・Hが上半分、反転中はLが上半分・Hが下半分となり、Hを通過するたびにフラグが切り替わります。
-
-48kHz・深度3のフルパケット（各バンド3kHz幅）を低い周波数から順に並べると次のとおりです。
-
-| 周波数帯 | 0-3kHz | 3-6kHz | 6-9kHz | 9-12kHz | 12-15kHz | 15-18kHz | 18-21kHz | 21-24kHz |
-|---|---|---|---|---|---|---|---|---|
-| パス | `LLL` | `LLH` | `LHH` | `LHL` | `HHL` | `HHH` | `HLH` | `HLL` |
-
-最高域は`HHH`ではなく`HLL`になります。パス文字列から周波数を手計算せず、次の周波数マッピングAPIまたは`BandDescriptor`を利用してください。
-
-```cpp
-// 正規化周波数範囲（0.0 = DC, 1.0 = ナイキスト）
-dtcwpt::NormalizedFrequencyRange r = dtcwpt::getNormalizedFrequencyRange("HLL"); // {0.875, 1.0}
-
-// 同深度内での周波数順インデックス（0 = 最低域）
-std::uint64_t idx = dtcwpt::getFrequencyOrderIndex("HLL"); // 7
-
-// パス一覧を周波数順に並べ替える（第2引数trueで降順）
-std::vector<std::string> paths = {"HLL", "LLL", "LLH"};
-dtcwpt::sortPathsByFrequency(paths, /*descending=*/false);
-
-// prepareToPlay()後: 各デスティネーションの正規化周波数範囲（バンドインデックス順）
-auto ranges = processor.getDestinationFrequencyRanges();
-```
+`BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`（`1`〜`12`）を持つ軽量な値型です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
 
 ## サブバンド処理とサイドチェーン
 
 #### 処理パイプライン
 
-`DTCWPTProcessor`は固定の4ステージで信号を処理します。遅延補償ステージは、異なる深度のリーフ間で解析から合成までの総経路遅延差を揃えて完全再構成を満たすための補償であり、解析フィルタ単独の群遅延差とは異なります。各サブバンド係数の到着時刻は`BandData::inputStartSample`および`BandDescriptor::stride`から決定できます。
+`DTCWPTProcessor`は固定の4ステージで信号を処理します。遅延補償ステージは、異なる深度の帯域間で解析から合成までの総経路遅延差を揃えて完全再構成を満たすための補償であり、解析フィルタ単独の群遅延差とは異なります。各サブバンド係数の到着時刻は`BandData::inputStartSample`および`BandDescriptor::stride()`から決定できます。
 
 ```text
 入力 -> [解析] -> [遅延補償] -> [バンド処理] -> [合成] -> 出力
 ```
 
-1. 解析: 実部・虚部のデュアルツリーフィルタバンクで入力を各デスティネーションのサブバンドへ分解します。
+1. 解析: 実部・虚部のデュアルツリーフィルタバンクで入力を各帯域のサブバンドへ分解します。
 2. 遅延補償: 最も遅延が大きい経路に合わせて各サブバンドの遅延を自動で揃えます。
 3. バンド処理: 登録された`BandProcessor`を呼び出します（未登録時はパススルー）。
 4. 合成: 処理済みサブバンドから逆変換して実部・虚部ツリーの出力を平均し、出力信号を復元します。
@@ -304,73 +295,68 @@ void processBlock(juce::AudioBuffer<double>& buffer,
 int getLatency() const noexcept;
 int getTailLengthSamples() const noexcept;
 const Topology& getTopology() const noexcept;
-std::vector<NormalizedFrequencyRange> getDestinationFrequencyRanges() const;
 void reset() noexcept;
 void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
-- `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および空でない有効な`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します（登録済み`BandProcessor`自身の既存状態まで保持するには、ユーザ側の`BandProcessor::prepare()`実装も強い例外安全を満たす必要があります）。
+- `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します（登録済み`BandProcessor`自身の既存状態まで保持するには、ユーザ側の`BandProcessor::prepare()`実装も強い例外安全を満たす必要があります）。
 - `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。
 - `getLatency()`: トポロジーの最大フィルタ経路遅延をサンプル数で返します。ホストの`maxBlockSize`には依存しません。
 - `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。
 - `getTopology()`: 現在の準備済み`Topology`への参照を返します。
-- `getDestinationFrequencyRanges()`: `Topology::bands()`順の正規化周波数範囲を返します。メモリを確保するためオーディオスレッドでは呼ばないでください。
 - `reset()`: 確保を行わずに全ストリーム状態をゼロ初期化し、登録済み`BandProcessor::reset()`も呼びます。オーディオ処理と並行に呼ばないでください。
 - `setBandProcessor()`: `BandProcessor`の所有権を取得します。準備完了済みであればコミット前に`prepare()`を呼び、成功後に差し替えて`reset()`を呼びます。オーディオ停止中に呼んでください。
 
 #### トポロジー・コールバック型
 
 ```cpp
-enum class BranchKind : std::uint8_t { root, lowChild, highChild };
+struct NormalizedFrequencyRange {
+    double lo = 0.0; // 下端（0.0 = DC）
+    double hi = 0.0; // 上端（1.0 = ナイキスト）
 
-struct InternalNode {
-    int depth = 0;
-    BranchKind branch = BranchKind::root;
-    int parentIndex = -1;
-    int lowChildIndex = -1;
-    int highChildIndex = -1;
-    bool lowIsLeaf = false;
-    bool highIsLeaf = false;
-
-    bool operator==(const InternalNode&) const noexcept = default;
+    constexpr bool operator==(const NormalizedFrequencyRange& other) const noexcept;
 };
 
 struct BandDescriptor {
-    int depth = 0;
-    int stride = 1;
-    NormalizedFrequencyRange frequencyRange{};
-    std::uint64_t frequencyOrderIndex = 0;
-    bool isLowestFrequencyBand = false;
-    bool isHighestFrequencyBand = false;
-    std::string path;
+    static constexpr int kMaxDepth = 12;
 
-    bool operator==(const BandDescriptor&) const noexcept;
+    std::uint16_t frequencyIndex = 0; // 同深度内の周波数順番号（0 = 最低域）
+    std::uint8_t depth = 0;           // 分割の深さ（有効帯域は1〜12）
+
+    constexpr bool isValid() const noexcept;
+    constexpr int stride() const noexcept;
+    constexpr NormalizedFrequencyRange frequencyRange() const noexcept;
+    constexpr bool isLowestFrequencyBand() const noexcept;
+    constexpr bool isHighestFrequencyBand() const noexcept;
+    constexpr BandDescriptor lowerHalf() const noexcept;
+    constexpr BandDescriptor upperHalf() const noexcept;
+    constexpr bool contains(BandDescriptor other) const noexcept;
+
+    friend constexpr bool operator==(const BandDescriptor&, const BandDescriptor&) noexcept = default;
 };
 
 class Topology {
 public:
-    static constexpr int kMaxDepth = 12;
-    static Topology fromPaths(std::span<const std::string> paths, int maxDepth = kMaxDepth);
-    static Topology fromPaths(const std::vector<std::string>& paths, int maxDepth = kMaxDepth);
-    static Topology fromPaths(std::initializer_list<std::string> paths, int maxDepth = kMaxDepth);
-    static std::optional<Topology> tryFromPaths(std::span<const std::string> paths,
-                                                int maxDepth = kMaxDepth) noexcept;
-    static std::optional<Topology> tryFromPaths(const std::vector<std::string>& paths,
-                                                int maxDepth = kMaxDepth) noexcept;
-    static std::optional<Topology> tryFromPaths(std::initializer_list<std::string> paths,
-                                                int maxDepth = kMaxDepth) noexcept;
+    static constexpr int kMaxDepth = BandDescriptor::kMaxDepth;
+    static constexpr int kMaxBands = 1 << kMaxDepth;
+
+    Topology() noexcept = default; // 既定値は深さ1の2帯域（{1, 1}）
+
     static Topology fullPacket(int depth);
-    static Topology waveletTree(int depth);
+    static Topology octaveBand(int depth);
+    static Topology fromBandDepths(std::span<const int> depthsLowToHigh);
+    static Topology fromBandDepths(std::initializer_list<int> depthsLowToHigh);
+    static std::optional<Topology> tryFromBandDepths(std::span<const int> depthsLowToHigh) noexcept;
 
     std::span<const BandDescriptor> bands() const noexcept;
-    std::span<const InternalNode> internalNodes() const noexcept;
     int numBands() const noexcept;
-    int numInternalNodes() const noexcept;
     int maxDepth() const noexcept;
-    bool empty() const noexcept;
-    std::vector<std::string> paths() const;
-    bool operator==(const Topology& other) const noexcept;
-    bool operator!=(const Topology& other) const noexcept;
+    int minDepth() const noexcept;
+
+    std::optional<Topology> withBandSplit(int bandIndex) const;
+    std::optional<Topology> withBandsMerged(BandDescriptor target) const;
+
+    friend bool operator==(const Topology& a, const Topology& b) noexcept;
 };
 
 struct ChannelBandView {
@@ -387,7 +373,7 @@ struct BandData {
     int numChannels = 0;
     int numBands = 0;
     bool hasSidechain = false;
-    std::span<const BandDescriptor> descriptors;              // バンド順のメタデータビュー
+    std::span<const BandDescriptor> descriptors;              // 低域から高域の順のメタデータビュー
 };
 
 class BandProcessor {
@@ -406,29 +392,20 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^最小デスティネーションレベル)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。
+`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^minDepth)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。
 
-#### 複素変換・周波数マッピングユーティリティ
+#### 複素変換ユーティリティ
 
 ```cpp
 void complexToMagPhase(const double* re, const double* im,
                        double* mag, double* phase, size_t n) noexcept;
 void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n) noexcept;
-
-struct NormalizedFrequencyRange {
-    double lo = 0.0; // 下端（0.0 = DC）
-    double hi = 1.0; // 上端（1.0 = ナイキスト）
-};
-
-NormalizedFrequencyRange getNormalizedFrequencyRange(std::string_view path) noexcept;
-std::uint64_t getFrequencyOrderIndex(std::string_view path) noexcept;
-void sortPathsByFrequency(std::vector<std::string>& paths, bool descending = false);
 ```
 
-`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しています。周波数マッピング関数は`sortPathsByFrequency()`を除きすべて`noexcept`かつメモリ非確保です。
+`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しており、`noexcept`かつメモリ非確保です。
 
-`sample_plugins/`には、`dtcwpt`モジュールを使用する2つのJUCEサンプルプラグイン（`DtcwptMorph`および`DtcwptGate`）と共通基盤（`sample_plugins/common/`）が含まれます。プラグイン状態はチェックサム付きフレーム形式（`stateVersion = 2`）で保存され、旧バージョン（v0.1.1以前）の未フレーム状態データとは互換性がありません。
+`sample_plugins/`には、`dtcwpt`モジュールを使用する2つのJUCEサンプルプラグイン（`DtcwptMorph`および`DtcwptGate`）と共通基盤（`sample_plugins/common/`）が含まれます。プラグイン状態はチェックサム付きフレーム形式（`stateVersion = 3`）で保存され、`stateVersion = 2`以前の状態データとは互換性がありません。
 
 ## テスト
 
@@ -456,13 +433,13 @@ Dual-Tree Complex Wavelet Transform（DT-CWT）[1]は、近似ヒルベルト対
 
 #### フィルタ係数
 
-本実装ではノードのレベルと位置に応じて次のフィルタセットを使い分けています。レベル1の虚部ツリーには1サンプルの遅延が与えられ、レベル2以降のL分岐では実部・虚部ツリー間の半サンプル遅延差によって近似90度の位相シフトを生成します。
+本実装ではノードのレベルと位置に応じて次のフィルタセットを使い分けています。レベル1の虚部ツリーには1サンプルの遅延が与えられ、レベル2以降のローパス側分岐では実部・虚部ツリー間の半サンプル遅延差によって近似90度の位相シフトを生成します。
 
 | 対象ノード | フィルタ | 解析タップ数（h0 / h1） | 合成タップ数（g0 / g1） |
 |---|---|---|---|
-| ルート（`BranchKind::root`、Level 1） | CDF 9/7双直交（`CDF_RE` / `CDF_IM`） | 10 / 8 | 8 / 10 |
-| L子ノード（`BranchKind::lowChild`、Level >= 2） | Kingsbury Q-shift（`QSHIFT14_RE` / `QSHIFT14_IM`） | 14 / 14 | 14 / 14 |
-| H子ノード（`BranchKind::highChild`、Level >= 2） | `PACKET`（`QSHIFT14_RE`と同一係数） | 14 / 14 | 14 / 14 |
+| ルート（Level 1） | CDF 9/7双直交（`CDF_RE` / `CDF_IM`） | 10 / 8 | 8 / 10 |
+| ローパス側子ノード（Level >= 2） | Kingsbury Q-shift（`QSHIFT14_RE` / `QSHIFT14_IM`） | 14 / 14 | 14 / 14 |
+| ハイパス側子ノード（Level >= 2） | `PACKET`（`QSHIFT14_RE`と同一係数） | 14 / 14 | 14 / 14 |
 
 #### 完全再構成条件
 
