@@ -514,11 +514,11 @@ void testLatencyValuesAndInvariance() {
     const auto depthOne = dtcwpt::Topology{};
     expectEquals(findLatency(depthOne), 8, "depth-1 full packet filter-path latency");
 
-    const auto dwtSix = dtcwpt::Topology::octaveBand(6);
-    expectEquals(findLatency(dwtSix), 814, "6-stage octave band filter-path latency");
+    const auto octaveSix = dtcwpt::Topology::octaveBand(6);
+    expectEquals(findLatency(octaveSix), 814, "6-stage octave band filter-path latency");
 
-    const auto dwtTwelve = dtcwpt::Topology::octaveBand(12);
-    expectEquals(findLatency(dwtTwelve), 53230, "12-stage octave band filter-path latency");
+    const auto octaveTwelve = dtcwpt::Topology::octaveBand(12);
+    expectEquals(findLatency(octaveTwelve), 53230, "12-stage octave band filter-path latency");
 
     const auto fullEight = dtcwpt::Topology::fullPacket(8);
     expectEquals(findLatency(fullEight), 3310, "depth-8 full packet filter-path latency");

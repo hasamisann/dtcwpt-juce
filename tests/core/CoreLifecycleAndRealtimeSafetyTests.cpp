@@ -336,7 +336,7 @@ void testResetContract() {
 
 void testReprepareContract() {
     const auto depthEightFull = dtcwpt::Topology::fullPacket(8);
-    const auto depthFourDwt = dtcwpt::Topology::octaveBand(4);
+    const auto depthFourOctave = dtcwpt::Topology::octaveBand(4);
     const auto asymmetric = mixedDepthTopology();
 
     dtcwpt::DTCWPTProcessor processor;
@@ -355,7 +355,7 @@ void testReprepareContract() {
         juce::String name;
     };
     const std::vector<ReprepareStep> steps{
-        {48000.0, 64, 1, depthFourDwt, "depth-4 DWT mono"},
+        {48000.0, 64, 1, depthFourOctave, "depth-4 octave-band mono"},
         {96000.0, 128, 2, asymmetric, "asymmetric mixed stereo"}
     };
 

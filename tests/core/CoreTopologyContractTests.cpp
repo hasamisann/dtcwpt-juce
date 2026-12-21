@@ -89,12 +89,32 @@ public:
             expect(!Topology::tryFromBandDepths(invalid));
         }
 
+        beginTest("SPEC-201 Band queries handle the root, maximum depth and invalid descriptors");
+        const BandDescriptor root{0, 0};
+        const BandDescriptor highest{4095, 12};
+        expect(root.isValid() && highest.isValid());
+        expect(root.stride() == 1 && root.frequencyRange() == dtcwpt::NormalizedFrequencyRange{0.0, 1.0});
+        expect(highest.stride() == 4096 && highest.frequencyRange() == dtcwpt::NormalizedFrequencyRange{4095.0 / 4096, 1.0});
+        expect(root.isHighestFrequencyBand() && highest.isHighestFrequencyBand());
+        expect(root.contains(highest) && highest.contains(highest) && !highest.contains(root));
+        for (const auto band : std::array<BandDescriptor, 8>{{
+                 {1, 0}, {65535, 2}, {4096, 12}, {0, 13}, {8191, 13}, {0, 32}, {0, 255}, {65535, 255}}}) {
+            expect(!band.isValid());
+            expectEquals(band.stride(), band.depth <= 12 ? 1 << band.depth : 0);
+            expect(band.frequencyRange() == dtcwpt::NormalizedFrequencyRange{0.0, 0.0});
+            expect(!band.isHighestFrequencyBand());
+            expect(!band.contains(band) && !root.contains(band) && !band.contains(highest));
+        }
+
         beginTest("SPEC-202 Splits and merges preserve exact coverage");
         const auto uniform = Topology::fullPacket(3);
         expect(!uniform.withBandSplit(-1) && !uniform.withBandSplit(8));
         expect(!Topology::octaveBand(12).withBandSplit(0));
         expect(!uniform.withBandsMerged({}) && !uniform.withBandsMerged({3, 3})
                && !uniform.withBandsMerged({6, 4}));
+        expect(!uniform.withBandsMerged({65535, 2}));
+        expect(!uniform.withBandsMerged({0, 12}));
+        expect(!uniform.withBandsMerged({0, 255}));
         expect(uniform.withBandsMerged({1, 1}) == Topology::fromBandDepths({3, 3, 3, 3, 1}));
         const std::array counts{1, 4, 25, 676};
         for (int limit = 1; limit <= 4; ++limit) {
@@ -140,13 +160,16 @@ public:
         expect(source == Topology{} && moved == mixedDepthTopology());
         source = std::move(moved);
         expect(moved == Topology{} && source == mixedDepthTopology());
+        const auto original = Topology::fullPacket(2);
+        moved = original;
+        bool failed = false;
         try {
             ScopedAllocationFailureInjector injector(1);
             moved = source;
         } catch (const std::bad_alloc&) {
-            expect(moved == Topology{});
+            failed = true;
         }
-        expect(moved == Topology{});
+        expect(failed && std::ranges::equal(moved.bands(), original.bands()));
         const auto valid = bandDepths(source);
         std::optional<Topology> result;
         {
@@ -247,8 +270,9 @@ public:
         for (unsigned seed = 1; seed <= 1000; ++seed) {
             expect(validPlan(randomTopology(12, seed)), juce::String(seed));
         }
-        beginTest("Two half bands remain usable after failed assignment and reject oversized blocks");
-        Topology target;
+        beginTest("Four bands remain usable after failed assignment and reject oversized blocks");
+        const auto original = Topology::fullPacket(2);
+        auto target = original;
         const auto source = Topology::fullPacket(4);
         bool failed = false;
         try {
@@ -257,12 +281,12 @@ public:
         } catch (const std::bad_alloc&) {
             failed = true;
         }
-        expect(failed && target == Topology{});
+        expect(failed && std::ranges::equal(target.bands(), original.bands()));
         dtcwpt::DualTreeAnalysisBank bank;
         bank.prepare(compileFilterBankPlan(target), 4, 1);
         double signal[5]{};
         bank.processChannel(0, signal, 4);
-        expect(bank.bandSampleCount(0, 0) == 2);
+        expect(bank.bandSampleCount(0, 0) == 1);
         bank.reset();
         bank.processChannel(0, signal, 5);
         expect(bank.bandSampleCount(0, 0) == 0);

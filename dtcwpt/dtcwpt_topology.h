@@ -22,20 +22,32 @@ struct NormalizedFrequencyRange {
 };
 
 struct BandDescriptor {
+    static constexpr int kMaxDepth = 12;
+
     std::uint16_t frequencyIndex = 0;
     std::uint8_t depth = 0;
 
-    constexpr int stride() const noexcept { return 1 << depth; }
+    constexpr bool isValid() const noexcept {
+        return depth <= kMaxDepth && frequencyIndex < (1u << depth);
+    }
+
+    constexpr int stride() const noexcept { return depth <= kMaxDepth ? (1 << depth) : 0; }
 
     constexpr NormalizedFrequencyRange frequencyRange() const noexcept {
-        const double slots = static_cast<double>(1 << depth);
+        if (!isValid()) {
+            return {0.0, 0.0};
+        }
+        const double slots = static_cast<double>(stride());
         return {static_cast<double>(frequencyIndex) / slots,
                 static_cast<double>(frequencyIndex + 1) / slots};
     }
 
     constexpr bool isLowestFrequencyBand() const noexcept { return frequencyIndex == 0; }
-    constexpr bool isHighestFrequencyBand() const noexcept { return frequencyIndex + 1 == (1 << depth); }
+    constexpr bool isHighestFrequencyBand() const noexcept {
+        return isValid() && static_cast<unsigned>(frequencyIndex) + 1u == (1u << depth);
+    }
 
+    // Only valid bands below kMaxDepth have representable children.
     constexpr BandDescriptor lowerHalf() const noexcept {
         return {static_cast<std::uint16_t>(frequencyIndex * 2), static_cast<std::uint8_t>(depth + 1)};
     }
@@ -43,7 +55,8 @@ struct BandDescriptor {
         return {static_cast<std::uint16_t>(frequencyIndex * 2 + 1), static_cast<std::uint8_t>(depth + 1)};
     }
     constexpr bool contains(BandDescriptor other) const noexcept {
-        return other.depth >= depth && (other.frequencyIndex >> (other.depth - depth)) == frequencyIndex;
+        return isValid() && other.isValid() && other.depth >= depth
+            && (other.frequencyIndex >> (other.depth - depth)) == frequencyIndex;
     }
 
     friend constexpr bool operator==(const BandDescriptor&, const BandDescriptor&) noexcept = default;
@@ -51,7 +64,7 @@ struct BandDescriptor {
 
 class Topology {
 public:
-    static constexpr int kMaxDepth = 12;
+    static constexpr int kMaxDepth = BandDescriptor::kMaxDepth;
     static constexpr int kMaxBands = 1 << kMaxDepth;
 
     Topology() noexcept = default;
