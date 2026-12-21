@@ -184,7 +184,7 @@ public:
 };
 
 void expectStreamingCadenceInvariants(const CadenceRecordingBandProcessor& recorded,
-                                      const std::vector<std::string>& paths,
+                                      std::span<const dtcwpt::BandDescriptor> bands,
                                       int maxBlockSize,
                                       std::uint64_t totalSamples,
                                       const juce::String& label) {
@@ -205,34 +205,34 @@ void expectStreamingCadenceInvariants(const CadenceRecordingBandProcessor& recor
         const std::uint64_t end = start + static_cast<std::uint64_t>(record.numInputSamples);
         expect(end <= totalSamples,
                label + ": callback input interval stays within total stream");
-        expectEquals(record.bandSamples.size(), paths.size(),
+        expectEquals(record.bandSamples.size(), bands.size(),
                      label + ": callback band count matches topology");
-        for (std::size_t band = 0; band < record.bandSamples.size() && band < paths.size(); ++band) {
-            const std::uint64_t stride = std::uint64_t{1} << paths[band].size();
+        for (std::size_t band = 0; band < record.bandSamples.size() && band < bands.size(); ++band) {
+            const std::uint64_t stride = std::uint64_t{1} << bands[band].depth;
             const std::uint64_t firstCeil = (start + stride - 1) / stride;
             const std::uint64_t endCeil = (end + stride - 1) / stride;
             const std::uint64_t expectedBandSamples = endCeil - firstCeil;
             expectEquals(record.bandSamples[band], static_cast<std::size_t>(expectedBandSamples),
                          label + ": bandSamples matches ceil arrival formula for band "
-                             + juce::String(paths[band]));
+                             + juce::String(static_cast<int>(band)));
             const std::uint64_t gapStartCeil = (previousEnd + stride - 1) / stride;
             const std::uint64_t gapEndCeil = start >= previousEnd
                 ? (start + stride - 1) / stride : gapStartCeil;
             expectEquals(gapEndCeil - gapStartCeil, std::uint64_t{0},
                          label + ": skipped gap has zero arrivals for band "
-                             + juce::String(paths[band]));
+                             + juce::String(static_cast<int>(band)));
             expect(record.bandSamples[band] <= static_cast<std::size_t>(recorded.preparedMaxSamplesPerBand),
                    label + ": bandSamples within prepared maximum");
         }
         previousEnd = end;
     }
-    for (std::size_t band = 0; band < paths.size(); ++band) {
-        const std::uint64_t stride = std::uint64_t{1} << paths[band].size();
+    for (std::size_t band = 0; band < bands.size(); ++band) {
+        const std::uint64_t stride = std::uint64_t{1} << bands[band].depth;
         const std::uint64_t trailingStartCeil = (previousEnd + stride - 1) / stride;
         const std::uint64_t trailingEndCeil = (totalSamples + stride - 1) / stride;
         expectEquals(trailingEndCeil - trailingStartCeil, std::uint64_t{0},
                      label + ": trailing span has zero arrivals for band "
-                         + juce::String(paths[band]));
+                         + juce::String(static_cast<int>(band)));
     }
 }
 
@@ -242,11 +242,11 @@ void testBlockPartitionInvariance() {
         TopologySpec config;
     };
     const std::vector<PartitionTopology> topologies{
-        {"full packet depth 3", makeTopology(fullPacketPaths(3), 3)},
-        {"full packet depth 5", makeTopology(fullPacketPaths(5), 5)},
-        {"wavelet tree depth 8", makeTopology(waveletTreePaths(8), 8)},
-        {"asymmetric mixed topology", makeTopology(asymmetricMixedPaths(), 12)},
-        {"random mixed seed 1337", makeTopology(randomValidPaths(7, 1337U), 7)}
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3)},
+        {"full packet depth 5", dtcwpt::Topology::fullPacket(5)},
+        {"octave band depth 8", dtcwpt::Topology::octaveBand(8)},
+        {"asymmetric mixed topology", mixedDepthTopology()},
+        {"random mixed seed 1337", randomTopology(7, 1337U)}
     };
 
     bool observedBandProcessorDifference = false;
@@ -311,8 +311,7 @@ void testBlockPartitionInvariance() {
 }
 
 void testBandProcessorInvocationCadence() {
-    const std::vector<std::string> depthThreePaths = fullPacketPaths(3);
-    const auto depthThree = makeTopology(depthThreePaths, 3);
+    const auto depthThree = TopologySpec::fullPacket(3);
     constexpr int maxBlockSize = 64;
     const int alignedTotal = 280;
     const std::vector<int> alignedPattern{64, 16, 72, 128};
@@ -336,7 +335,7 @@ void testBandProcessorInvocationCadence() {
         expect(recorded->boundsViolations == 0, "all band views within maxSamplesPerBand");
         expect(recorded->channelCountMismatches == 0, "all channels have identical per-band sample counts");
         expect(recorded->dimensionMismatches == 0, "BandData dimensions match prepare");
-        expectStreamingCadenceInvariants(*recorded, depthThreePaths, maxBlockSize,
+        expectStreamingCadenceInvariants(*recorded, depthThree.bands(), maxBlockSize,
                                          static_cast<std::uint64_t>(alignedTotal),
                                          "aligned cadence");
 
@@ -372,14 +371,13 @@ void testBandProcessorInvocationCadence() {
         expect(recorded->boundsViolations == 0, "irregular blocks respect maxSamplesPerBand");
         expect(recorded->channelCountMismatches == 0, "irregular blocks keep channel counts equal");
         expect(recorded->dimensionMismatches == 0, "irregular blocks keep BandData dimensions");
-        expectStreamingCadenceInvariants(*recorded, depthThreePaths, maxBlockSize,
+        expectStreamingCadenceInvariants(*recorded, depthThree.bands(), maxBlockSize,
                                          static_cast<std::uint64_t>(total),
                                          "irregular cadence");
     }
 
     {
-        const std::vector<std::string> mixedPaths{"H", "LL", "LH"};
-        const auto mixedConfig = makeTopology(mixedPaths, 2);
+        const auto mixedConfig = TopologySpec::octaveBand(2);
         dtcwpt::DTCWPTProcessor processor;
         auto recorder = std::make_unique<CadenceRecordingBandProcessor>();
         auto* recorded = recorder.get();
@@ -392,7 +390,7 @@ void testBandProcessorInvocationCadence() {
         runStream(processor, input, {5, 11, 3});
         expect(recorded->zeroTotalCalls == 0, "mixed cadence has no zero-total callbacks");
         expect(recorded->boundsViolations == 0, "mixed cadence respects maxSamplesPerBand");
-        expectStreamingCadenceInvariants(*recorded, mixedPaths, 8,
+        expectStreamingCadenceInvariants(*recorded, mixedConfig.bands(), 8,
                                          static_cast<std::uint64_t>(mixedTotal),
                                          "mixed-depth cadence");
     }

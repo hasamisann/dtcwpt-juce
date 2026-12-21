@@ -161,10 +161,10 @@ void expectCountsMatchMain(const std::vector<CallbackSnapshot>& snapshots,
 
 std::vector<dtcwpt_test::NamedTopology> buildSidechainTopologies() {
     return {
-        {"full packet depth 3", makeTopology(fullPacketPaths(3), 3)},
-        {"wavelet tree depth 5", makeTopology(waveletTreePaths(5), 5)},
-        {"asymmetric mixed topology", makeTopology(asymmetricMixedPaths(), 12)},
-        {"random mixed seed 17", makeTopology(randomValidPaths(5, 17U), 5)}
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3)},
+        {"octave band depth 5", dtcwpt::Topology::octaveBand(5)},
+        {"asymmetric mixed topology", mixedDepthTopology()},
+        {"random mixed seed 17", randomTopology(5, 17U)}
     };
 }
 
@@ -294,8 +294,8 @@ void expectSidechainMatchesReferenceMain(const std::vector<CallbackSnapshot>& sn
 
 void testDistinctMainAndSidechainMatchesReference() {
     const std::vector<NamedTopology> topologies{
-        {"full packet depth 3", makeTopology(fullPacketPaths(3), 3)},
-        {"asymmetric mixed topology", makeTopology(asymmetricMixedPaths(), 12)}
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3)},
+        {"asymmetric mixed topology", mixedDepthTopology()}
     };
     const std::vector<std::vector<int>> directPatterns{
         {64},
@@ -332,7 +332,7 @@ void testDistinctMainAndSidechainMatchesReference() {
 }
 
 void testDistinctSidechainGapMatchesReference() {
-    const auto topology = makeTopology(fullPacketPaths(4), 4);
+    const auto topology = dtcwpt::Topology::fullPacket(4);
     constexpr int totalSamples = 1200;
     const auto mainSignal = makeDistinctStereo(totalSamples, false);
     const auto sidechainSignal = makeDistinctStereo(totalSamples, true);
@@ -395,8 +395,8 @@ void testDistinctSidechainGapMatchesReference() {
 
 void testGapResynchronization() {
     const auto topologies = std::vector<dtcwpt_test::NamedTopology>{
-        {"full packet depth 4", makeTopology(fullPacketPaths(4), 4)},
-        {"wavelet tree depth 5", makeTopology(waveletTreePaths(5), 5)}
+        {"full packet depth 4", dtcwpt::Topology::fullPacket(4)},
+        {"octave band depth 5", dtcwpt::Topology::octaveBand(5)}
     };
 
     for (const auto& topology : topologies) {
@@ -469,7 +469,7 @@ void testGapResynchronization() {
     }
 
     {
-        const auto topology = makeTopology(fullPacketPaths(4), 4);
+        const auto topology = dtcwpt::Topology::fullPacket(4);
         const auto left = seededWhiteNoise(1024, 1501U);
         const auto right = seededWhiteNoise(1024, 1502U);
         MultiChannelSignal mainSignal{left, right};
@@ -520,7 +520,7 @@ void processSingleBlock(dtcwpt::DTCWPTProcessor& processor,
 }
 
 void testChannelCountAdaptationAndInvalidSidechain() {
-    const auto config = makeTopology(fullPacketPaths(2), 2);
+    const auto config = dtcwpt::Topology::fullPacket(2);
     constexpr int length = 256;
 
     {

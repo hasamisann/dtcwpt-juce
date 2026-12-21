@@ -2,7 +2,6 @@
 
 #include "dtcwpt_band_processor.h"
 #include "dtcwpt_dual_tree_banks.h"
-#include "dtcwpt_frequency_mapping.h"
 #include "dtcwpt_topology.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -34,7 +33,6 @@ public:
     int getLatency() const noexcept;
     int getTailLengthSamples() const noexcept;
     const Topology& getTopology() const noexcept;
-    std::vector<NormalizedFrequencyRange> getDestinationFrequencyRanges() const;
 
     void reset() noexcept;
 

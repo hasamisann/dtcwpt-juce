@@ -4,7 +4,6 @@
 
 #include <dtcwpt/dtcwpt_band_processor.h>
 #include <dtcwpt/dtcwpt_complex_utils.h>
-#include <dtcwpt/dtcwpt_frequency_mapping.h>
 #include <dtcwpt/dtcwpt_processor.h>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -68,9 +67,8 @@ std::unique_ptr<dtcwpt::DTCWPTProcessor> prepareProcessor(
     return processor;
 }
 
-void testShuffledDestinationOrderRoutesBands() {
-    auto paths = shuffledPaths(fullPacketPaths(3), 31U);
-    const auto config = makeTopology(paths, 3);
+void testFrequencyOrderRoutesBands() {
+    const auto config = TopologySpec::fullPacket(3);
 
     dtcwpt::DTCWPTProcessor processor;
     auto accumulator = std::make_unique<OrderAndEnergyBandProcessor>();
@@ -81,17 +79,17 @@ void testShuffledDestinationOrderRoutesBands() {
 
     constexpr int totalSamples = 4096;
     bool measuredAny = false;
-    for (std::size_t bandIndex = 0; bandIndex < paths.size(); ++bandIndex) {
-        const auto range = dtcwpt::getNormalizedFrequencyRange(paths[bandIndex]);
+    for (std::size_t bandIndex = 0; bandIndex < config.bands().size(); ++bandIndex) {
+        const auto range = config.bands()[bandIndex].frequencyRange();
         const double frequency = 0.5 * (range.lo + range.hi) * kSampleRate * 0.5;
         const auto sine = singleSine(totalSamples, frequency, kSampleRate, 0.5, 0.0);
         processor.reset();
         auto signal = makeMultiChannelSignal(1, sine);
         runStream(processor, signal, {64});
         measuredAny = measuredAny || !observed->energies.empty();
-        expect(observed->energies.size() == paths.size(),
-               "energy buffer size matches shuffled destination count");
-        if (observed->energies.size() != paths.size()) {
+        expect(observed->energies.size() == config.bands().size(),
+               "energy buffer size matches band count");
+        if (observed->energies.size() != config.bands().size()) {
             return;
         }
         const double ownEnergy = observed->energies[bandIndex];
@@ -102,17 +100,16 @@ void testShuffledDestinationOrderRoutesBands() {
             }
         }
         expect(maximumIndex == bandIndex,
-               "shuffled index " + juce::String(static_cast<int>(bandIndex))
-                   + " path " + juce::String(paths[bandIndex])
+               "index " + juce::String(static_cast<int>(bandIndex))
                    + " center " + juce::String(frequency, 1)
                    + " should have maximum energy at its band index");
-        expect(ownEnergy > 0.0, "shuffled band energy positive");
+        expect(ownEnergy > 0.0, "band energy positive");
     }
-    expect(measuredAny, "shuffled band energy measurements ran");
+    expect(measuredAny, "band energy measurements ran");
 }
 
 void testLinearSuperpositionAndRotation() {
-    const auto config = makeTopology(fullPacketPaths(3), 3);
+    const auto config = dtcwpt::Topology::fullPacket(3);
     const auto noise = seededWhiteNoise(512, 303U);
     const auto tone = multiToneSum(512, {440.0, 1500.0}, kSampleRate, 0.2, 0.25);
     std::vector<double> inputSignal(512, 0.0);
@@ -130,7 +127,7 @@ void testLinearSuperpositionAndRotation() {
 
     constexpr double gain = 0.37;
     auto scaling = prepareProcessor(config, 2,
-        dtcwpt::makeLambdaProcessor([gain](int, double* re, double* im, size_t numSamples) {
+        dtcwpt::makeLambdaProcessor([](int, double* re, double* im, size_t numSamples) {
             for (size_t index = 0; index < numSamples; ++index) {
                 re[index] *= gain;
                 im[index] *= gain;
@@ -175,8 +172,7 @@ void testLinearSuperpositionAndRotation() {
     };
 
     auto measureRotation = [&](bool positiveQuarterTurn) {
-        const auto targetPath = std::string("LLH");
-        const auto targetRange = dtcwpt::getNormalizedFrequencyRange(targetPath);
+        const auto targetRange = config.bands()[1].frequencyRange();
         const double frequency = 0.5 * (targetRange.lo + targetRange.hi) * kSampleRate * 0.5;
         constexpr int totalSamples = 2048;
         const auto sine = singleSine(totalSamples, frequency, kSampleRate, 0.5, 0.0);
@@ -277,7 +273,7 @@ public:
 };
 
 void testDefaultDelegationAndLambdaProcessor() {
-    const auto config = makeTopology(fullPacketPaths(2), 2);
+    const auto config = dtcwpt::Topology::fullPacket(2);
     const auto input = makeMultiChannelSignal(2, seededWhiteNoise(128, 505U));
 
     dtcwpt::DTCWPTProcessor delegateProcessor;
@@ -403,7 +399,7 @@ public:
 };
 
 void testRegistrationLifecycle() {
-    const auto config = makeTopology({"H", "LL", "LH"}, 2);
+    const auto config = dtcwpt::Topology::octaveBand(2);
     constexpr int blockSize = 8;
 
     {
@@ -639,8 +635,8 @@ public:
 
     void runTest() override {
         dtcwpt_test::activeUnitTest() = this;
-        beginTest("BandData band ordering matches shuffled destination order");
-        testShuffledDestinationOrderRoutesBands();
+        beginTest("BandData band ordering matches ascending frequency");
+        testFrequencyOrderRoutesBands();
 
         beginTest("Linear superposition, zeroing and 90-degree complex rotation");
         testLinearSuperpositionAndRotation();

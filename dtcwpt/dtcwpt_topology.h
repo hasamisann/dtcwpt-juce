@@ -1,107 +1,99 @@
 #pragma once
 
-#include "dtcwpt_frequency_mapping.h"
-
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <span>
-#include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace dtcwpt {
 
-enum class BranchKind : std::uint8_t {
-    root,
-    lowChild,
-    highChild
-};
+struct NormalizedFrequencyRange {
+    double lo = 0.0;
+    double hi = 0.0;
 
-struct InternalNode {
-    int depth = 0;
-    BranchKind branch = BranchKind::root;
-    int parentIndex = -1;
-    int lowChildIndex = -1;
-    int highChildIndex = -1;
-    bool lowIsLeaf = false;
-    bool highIsLeaf = false;
-
-    bool operator==(const InternalNode&) const noexcept = default;
+    // Dyadic endpoints are exactly representable in double precision.
+    constexpr bool operator==(const NormalizedFrequencyRange& other) const noexcept {
+        return std::equal_to<>{}(lo, other.lo) && std::equal_to<>{}(hi, other.hi);
+    }
 };
 
 struct BandDescriptor {
-    int depth = 0;
-    int stride = 1;
-    NormalizedFrequencyRange frequencyRange{};
-    std::uint64_t frequencyOrderIndex = 0;
-    bool isLowestFrequencyBand = false;
-    bool isHighestFrequencyBand = false;
-    std::string path;
+    std::uint16_t frequencyIndex = 0;
+    std::uint8_t depth = 0;
 
-    bool operator==(const BandDescriptor& other) const noexcept {
-        return depth == other.depth
-            && stride == other.stride
-            && frequencyRange == other.frequencyRange
-            && frequencyOrderIndex == other.frequencyOrderIndex
-            && isLowestFrequencyBand == other.isLowestFrequencyBand
-            && isHighestFrequencyBand == other.isHighestFrequencyBand
-            && path == other.path;
+    constexpr int stride() const noexcept { return 1 << depth; }
+
+    constexpr NormalizedFrequencyRange frequencyRange() const noexcept {
+        const double slots = static_cast<double>(1 << depth);
+        return {static_cast<double>(frequencyIndex) / slots,
+                static_cast<double>(frequencyIndex + 1) / slots};
     }
+
+    constexpr bool isLowestFrequencyBand() const noexcept { return frequencyIndex == 0; }
+    constexpr bool isHighestFrequencyBand() const noexcept { return frequencyIndex + 1 == (1 << depth); }
+
+    constexpr BandDescriptor lowerHalf() const noexcept {
+        return {static_cast<std::uint16_t>(frequencyIndex * 2), static_cast<std::uint8_t>(depth + 1)};
+    }
+    constexpr BandDescriptor upperHalf() const noexcept {
+        return {static_cast<std::uint16_t>(frequencyIndex * 2 + 1), static_cast<std::uint8_t>(depth + 1)};
+    }
+    constexpr bool contains(BandDescriptor other) const noexcept {
+        return other.depth >= depth && (other.frequencyIndex >> (other.depth - depth)) == frequencyIndex;
+    }
+
+    friend constexpr bool operator==(const BandDescriptor&, const BandDescriptor&) noexcept = default;
 };
 
 class Topology {
 public:
     static constexpr int kMaxDepth = 12;
+    static constexpr int kMaxBands = 1 << kMaxDepth;
 
-    Topology() = default;
+    Topology() noexcept = default;
     Topology(const Topology&) = default;
     Topology& operator=(const Topology& other) {
         Topology copy(other);
         *this = std::move(copy);
         return *this;
     }
-    Topology(Topology&&) noexcept = default;
-    Topology& operator=(Topology&&) noexcept = default;
-
-    static Topology fromPaths(std::span<const std::string> paths, int maxDepth = kMaxDepth);
-    static Topology fromPaths(const std::vector<std::string>& paths, int maxDepth = kMaxDepth) {
-        return fromPaths(std::span<const std::string>(paths.data(), paths.size()), maxDepth);
+    Topology(Topology&& other) noexcept : refinedBands_(std::move(other.refinedBands_)) {
+        other.refinedBands_.clear();
     }
-    static Topology fromPaths(std::initializer_list<std::string> paths, int maxDepth = kMaxDepth) {
-        return fromPaths(std::span<const std::string>(paths.begin(), paths.size()), maxDepth);
-    }
-
-    static std::optional<Topology> tryFromPaths(std::span<const std::string> paths,
-                                                int maxDepth = kMaxDepth) noexcept;
-    static std::optional<Topology> tryFromPaths(const std::vector<std::string>& paths,
-                                                int maxDepth = kMaxDepth) noexcept {
-        return tryFromPaths(std::span<const std::string>(paths.data(), paths.size()), maxDepth);
-    }
-    static std::optional<Topology> tryFromPaths(std::initializer_list<std::string> paths,
-                                                int maxDepth = kMaxDepth) noexcept {
-        return tryFromPaths(std::span<const std::string>(paths.begin(), paths.size()), maxDepth);
+    Topology& operator=(Topology&& other) noexcept {
+        refinedBands_ = std::move(other.refinedBands_);
+        other.refinedBands_.clear();
+        return *this;
     }
 
     static Topology fullPacket(int depth);
-    static Topology waveletTree(int depth);
+    static Topology octaveBand(int depth);
+    static Topology fromBandDepths(std::span<const int> depthsLowToHigh);
+    static Topology fromBandDepths(std::initializer_list<int> depthsLowToHigh);
+    static std::optional<Topology> tryFromBandDepths(std::span<const int> depthsLowToHigh) noexcept;
 
-    std::span<const BandDescriptor> bands() const noexcept { return bands_; }
-    std::span<const InternalNode> internalNodes() const noexcept { return internalNodes_; }
-    int numBands() const noexcept { return static_cast<int>(bands_.size()); }
-    int numInternalNodes() const noexcept { return static_cast<int>(internalNodes_.size()); }
-    int maxDepth() const noexcept { return maxDepth_; }
-    bool empty() const noexcept { return bands_.empty(); }
-    std::vector<std::string> paths() const;
+    std::span<const BandDescriptor> bands() const noexcept;
+    int numBands() const noexcept;
+    int maxDepth() const noexcept;
+    int minDepth() const noexcept;
 
-    bool operator==(const Topology& other) const noexcept;
-    bool operator!=(const Topology& other) const noexcept { return !(*this == other); }
+    std::optional<Topology> withBandSplit(int bandIndex) const;
+    std::optional<Topology> withBandsMerged(BandDescriptor target) const;
+
+    friend bool operator==(const Topology& a, const Topology& b) noexcept {
+        return a.refinedBands_ == b.refinedBands_;
+    }
 
 private:
-    std::vector<InternalNode> internalNodes_;
-    std::vector<BandDescriptor> bands_;
-    int maxDepth_ = 0;
+    explicit Topology(std::vector<BandDescriptor> bands) noexcept;
+
+    // Empty storage keeps default and moved-from objects valid without allocating.
+    static constexpr std::array<BandDescriptor, 2> kHalfBands{{{0, 1}, {1, 1}}};
+    std::vector<BandDescriptor> refinedBands_;
 };
 
 } // namespace dtcwpt

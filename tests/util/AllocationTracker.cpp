@@ -14,6 +14,13 @@ void* __real_realloc(void* pointer, std::size_t size);
 void __real_free(void* pointer);
 int __real_posix_memalign(void** memory, std::size_t alignment, std::size_t size);
 void* __real_aligned_alloc(std::size_t alignment, std::size_t size);
+
+void* __wrap_malloc(std::size_t size);
+void* __wrap_calloc(std::size_t count, std::size_t size);
+void* __wrap_realloc(void* pointer, std::size_t size);
+void __wrap_free(void* pointer);
+int __wrap_posix_memalign(void** memory, std::size_t alignment, std::size_t size);
+void* __wrap_aligned_alloc(std::size_t alignment, std::size_t size);
 }
 #endif
 
@@ -133,6 +140,13 @@ void releaseBytes(void* pointer) noexcept {
 }
 
 }
+
+#if !defined(__cpp_sized_deallocation)
+void operator delete(void* pointer, std::size_t) noexcept;
+void operator delete[](void* pointer, std::size_t) noexcept;
+void operator delete(void* pointer, std::size_t, std::align_val_t) noexcept;
+void operator delete[](void* pointer, std::size_t, std::align_val_t) noexcept;
+#endif
 
 void* operator new(std::size_t size) {
     void* memory = allocateBytes(size, alignof(std::max_align_t));

@@ -2,215 +2,148 @@
 
 #include <algorithm>
 #include <stdexcept>
-#include <unordered_map>
-#include <utility>
 
 namespace dtcwpt {
 
 namespace {
 
-struct PathShapeState {
-    bool isLeaf = false;
-    bool hasLow = false;
-    bool hasHigh = false;
-};
+void validateDepth(int depth) {
+    if (depth < 1 || depth > Topology::kMaxDepth) {
+        throw std::invalid_argument("Topology depth outside supported range");
+    }
+}
+
+std::optional<std::vector<BandDescriptor>> partitionBands(std::span<const int> depths) {
+    if (depths.size() < 2 || depths.size() > Topology::kMaxBands) {
+        return std::nullopt;
+    }
+    std::vector<BandDescriptor> bands;
+    bands.reserve(depths.size());
+    // Integer slots on the finest grid make coverage and alignment exact.
+    int position = 0;
+    for (int depth : depths) {
+        if (depth < 1 || depth > Topology::kMaxDepth || position >= Topology::kMaxBands) {
+            return std::nullopt;
+        }
+        const int width = Topology::kMaxBands >> depth;
+        if (position % width != 0) {
+            return std::nullopt;
+        }
+        bands.push_back({static_cast<std::uint16_t>(position / width), static_cast<std::uint8_t>(depth)});
+        position += width;
+    }
+    if (position != Topology::kMaxBands) {
+        return std::nullopt;
+    }
+    return bands;
+}
 
 } // namespace
 
-Topology Topology::fromPaths(std::span<const std::string> paths, int maxDepth) {
-    if (maxDepth < 1 || maxDepth > Topology::kMaxDepth) {
-        throw std::invalid_argument("maxDepth must be within 1..12");
-    }
-    if (paths.empty()) {
-        throw std::invalid_argument("At least one destination path is required");
-    }
-
-    std::unordered_map<std::string, PathShapeState> shapes;
-    std::unordered_map<std::string, int> bandIndexByPath;
-    shapes.emplace(std::string(), PathShapeState{});
-    bandIndexByPath.reserve(paths.size());
-    shapes.reserve(paths.size() * 2);
-
-    for (std::size_t index = 0; index < paths.size(); ++index) {
-        const std::string& path = paths[index];
-        if (path.empty()) {
-            throw std::invalid_argument("Destination paths must be non-empty");
-        }
-        if (static_cast<int>(path.size()) > maxDepth) {
-            throw std::invalid_argument("Topology depth exceeds configured maxDepth");
-        }
-        for (const char character : path) {
-            if (character != 'L' && character != 'H') {
-                throw std::invalid_argument("Destination paths may contain only 'L' or 'H'");
-            }
-        }
-        if (!bandIndexByPath.emplace(path, static_cast<int>(index)).second) {
-            throw std::invalid_argument("Destination paths must be unique");
-        }
-
-        shapes[path].isLeaf = true;
-        for (std::size_t length = 1; length <= path.size(); ++length) {
-            auto& parentShape = shapes[path.substr(0, length - 1)];
-            if (path[length - 1] == 'L') {
-                parentShape.hasLow = true;
-            } else {
-                parentShape.hasHigh = true;
-            }
-        }
-    }
-
-    for (const auto& path : paths) {
-        for (std::size_t prefixLength = 1; prefixLength < path.size(); ++prefixLength) {
-            if (bandIndexByPath.contains(path.substr(0, prefixLength))) {
-                throw std::invalid_argument("Destination paths must not overlap ancestor leaves");
-            }
-        }
-    }
-
-    for (const auto& entry : shapes) {
-        const PathShapeState& shape = entry.second;
-        const bool hasChildren = shape.hasLow || shape.hasHigh;
-        if (shape.isLeaf && hasChildren) {
-            throw std::invalid_argument("Destination paths must not be both leaves and internal nodes");
-        }
-        if (!shape.isLeaf && (!shape.hasLow || !shape.hasHigh)) {
-            throw std::invalid_argument("Topology must form a complete binary leaf set");
-        }
-    }
-
-    Topology topology;
-    topology.bands_.reserve(paths.size());
-    for (const auto& path : paths) {
-        BandDescriptor descriptor;
-        descriptor.path = path;
-        descriptor.depth = static_cast<int>(path.size());
-        descriptor.stride = int{1} << descriptor.depth;
-        descriptor.frequencyRange = getNormalizedFrequencyRange(path);
-        descriptor.frequencyOrderIndex = getFrequencyOrderIndex(path);
-        descriptor.isLowestFrequencyBand = descriptor.frequencyOrderIndex == 0;
-        const auto highestIndex = (std::uint64_t{1} << static_cast<unsigned>(descriptor.depth)) - 1;
-        descriptor.isHighestFrequencyBand = descriptor.frequencyOrderIndex == highestIndex;
-        topology.maxDepth_ = std::max(topology.maxDepth_, descriptor.depth);
-        topology.bands_.push_back(std::move(descriptor));
-    }
-
-    if (paths.size() > 1) {
-        topology.internalNodes_.reserve(paths.size() - 1);
-    }
-    std::vector<std::string> pendingPrefixes;
-    pendingPrefixes.reserve(paths.size());
-
-    auto createInternal = [&](std::string prefix, int parentIndex, BranchKind branch) -> int {
-        const int index = static_cast<int>(topology.internalNodes_.size());
-        InternalNode node;
-        node.depth = static_cast<int>(prefix.size());
-        node.branch = branch;
-        node.parentIndex = parentIndex;
-        topology.internalNodes_.push_back(node);
-        pendingPrefixes.push_back(std::move(prefix));
-        return index;
-    };
-
-    createInternal(std::string(), -1, BranchKind::root);
-    for (std::size_t nodeIndex = 0; nodeIndex < topology.internalNodes_.size(); ++nodeIndex) {
-        const std::string prefix = pendingPrefixes[nodeIndex];
-        auto attachChild = [&](bool isLow) {
-            std::string childPrefix = prefix;
-            childPrefix.push_back(isLow ? 'L' : 'H');
-            int childIndex = -1;
-            bool isLeaf = false;
-            const auto leaf = bandIndexByPath.find(childPrefix);
-            if (leaf != bandIndexByPath.end()) {
-                isLeaf = true;
-                childIndex = leaf->second;
-            } else {
-                if (!shapes.contains(childPrefix)) {
-                    throw std::invalid_argument("Topology must form a complete binary leaf set");
-                }
-                childIndex = createInternal(std::move(childPrefix), static_cast<int>(nodeIndex),
-                                            isLow ? BranchKind::lowChild : BranchKind::highChild);
-            }
-            if (isLow) {
-                topology.internalNodes_[nodeIndex].lowChildIndex = childIndex;
-                topology.internalNodes_[nodeIndex].lowIsLeaf = isLeaf;
-            } else {
-                topology.internalNodes_[nodeIndex].highChildIndex = childIndex;
-                topology.internalNodes_[nodeIndex].highIsLeaf = isLeaf;
-            }
-        };
-        attachChild(true);
-        attachChild(false);
-    }
-
-    return topology;
-}
-
-
-std::optional<Topology> Topology::tryFromPaths(std::span<const std::string> paths,
-                                               int maxDepth) noexcept {
-    try {
-        return fromPaths(paths, maxDepth);
-    } catch (...) {
-        return std::nullopt;
+Topology::Topology(std::vector<BandDescriptor> bands) noexcept {
+    if (bands.size() > 2) {
+        refinedBands_ = std::move(bands);
     }
 }
 
 Topology Topology::fullPacket(int depth) {
-    if (depth < 1 || depth > kMaxDepth) {
-        throw std::invalid_argument("depth must be within 1..12");
+    validateDepth(depth);
+    std::vector<BandDescriptor> bands;
+    bands.reserve(std::size_t{1} << depth);
+    for (int index = 0; index < (1 << depth); ++index) {
+        bands.push_back({static_cast<std::uint16_t>(index), static_cast<std::uint8_t>(depth)});
     }
-    const std::uint32_t count = std::uint32_t{1} << static_cast<unsigned>(depth);
-    std::vector<std::string> paths;
-    paths.reserve(count);
-    for (std::uint32_t mask = 0; mask < count; ++mask) {
-        std::string path;
-        path.reserve(static_cast<std::size_t>(depth));
-        for (int bit = depth - 1; bit >= 0; --bit) {
-            path.push_back(((mask >> static_cast<unsigned>(bit)) & 1U) != 0U ? 'H' : 'L');
-        }
-        paths.push_back(std::move(path));
-    }
-    return fromPaths(paths, depth);
+    return Topology(std::move(bands));
 }
 
-Topology Topology::waveletTree(int depth) {
-    if (depth < 1 || depth > kMaxDepth) {
-        throw std::invalid_argument("depth must be within 1..12");
+Topology Topology::octaveBand(int depth) {
+    validateDepth(depth);
+    std::vector<BandDescriptor> bands;
+    bands.reserve(static_cast<std::size_t>(depth + 1));
+    bands.push_back({0, static_cast<std::uint8_t>(depth)});
+    for (int d = depth; d > 0; --d) {
+        bands.push_back({1, static_cast<std::uint8_t>(d)});
     }
-    std::vector<std::string> paths;
-    paths.reserve(static_cast<std::size_t>(depth) + 1);
-    paths.push_back(std::string(static_cast<std::size_t>(depth), 'L'));
-    for (int highDepth = depth; highDepth >= 1; --highDepth) {
-        paths.push_back(std::string(static_cast<std::size_t>(highDepth - 1), 'L') + "H");
-    }
-    return fromPaths(paths, depth);
+    return Topology(std::move(bands));
 }
 
-std::vector<std::string> Topology::paths() const {
-    std::vector<std::string> result;
-    result.reserve(bands_.size());
-    for (const auto& band : bands_) {
-        result.push_back(band.path);
+Topology Topology::fromBandDepths(std::span<const int> depthsLowToHigh) {
+    auto bands = partitionBands(depthsLowToHigh);
+    if (!bands) {
+        throw std::invalid_argument("Band depths must form a complete dyadic partition");
     }
-    return result;
+    return Topology(std::move(*bands));
 }
 
-bool Topology::operator==(const Topology& other) const noexcept {
-    if (maxDepth_ != other.maxDepth_ || bands_.size() != other.bands_.size()
-        || internalNodes_.size() != other.internalNodes_.size()) {
-        return false;
-    }
-    for (std::size_t index = 0; index < bands_.size(); ++index) {
-        if (!(bands_[index] == other.bands_[index])) {
-            return false;
+Topology Topology::fromBandDepths(std::initializer_list<int> depthsLowToHigh) {
+    return fromBandDepths(std::span<const int>(depthsLowToHigh));
+}
+
+std::optional<Topology> Topology::tryFromBandDepths(std::span<const int> depthsLowToHigh) noexcept {
+    try {
+        if (auto bands = partitionBands(depthsLowToHigh)) {
+            return Topology(std::move(*bands));
         }
+    } catch (const std::bad_alloc&) {
+        return std::nullopt;
     }
-    for (std::size_t index = 0; index < internalNodes_.size(); ++index) {
-        if (!(internalNodes_[index] == other.internalNodes_[index])) {
-            return false;
-        }
+    return std::nullopt;
+}
+
+std::span<const BandDescriptor> Topology::bands() const noexcept {
+    if (refinedBands_.empty()) {
+        return kHalfBands;
     }
-    return true;
+    return refinedBands_;
+}
+
+int Topology::numBands() const noexcept {
+    return static_cast<int>(bands().size());
+}
+
+int Topology::maxDepth() const noexcept {
+    return std::ranges::max(bands(), {}, &BandDescriptor::depth).depth;
+}
+
+int Topology::minDepth() const noexcept {
+    return std::ranges::min(bands(), {}, &BandDescriptor::depth).depth;
+}
+
+std::optional<Topology> Topology::withBandSplit(int bandIndex) const {
+    if (bandIndex < 0 || bandIndex >= numBands()) {
+        return std::nullopt;
+    }
+    const auto source = bands();
+    const auto selected = source.begin() + bandIndex;
+    if (selected->depth == kMaxDepth) {
+        return std::nullopt;
+    }
+    std::vector<BandDescriptor> result;
+    result.reserve(source.size() + 1);
+    result.insert(result.end(), source.begin(), selected);
+    result.push_back(selected->lowerHalf());
+    result.push_back(selected->upperHalf());
+    result.insert(result.end(), selected + 1, source.end());
+    return Topology(std::move(result));
+}
+
+std::optional<Topology> Topology::withBandsMerged(BandDescriptor target) const {
+    if (target.depth == 0 || target.depth >= kMaxDepth) {
+        return std::nullopt;
+    }
+    const auto source = bands();
+    const auto inside = [target](BandDescriptor band) { return target.contains(band); };
+    const auto first = std::find_if(source.begin(), source.end(), inside);
+    if (first == source.end() || *first == target) {
+        return std::nullopt;
+    }
+    const auto last = std::find_if_not(first, source.end(), inside);
+    std::vector<BandDescriptor> result;
+    result.reserve(source.size() - static_cast<std::size_t>(last - first) + 1);
+    result.insert(result.end(), source.begin(), first);
+    result.push_back(target);
+    result.insert(result.end(), last, source.end());
+    return Topology(std::move(result));
 }
 
 } // namespace dtcwpt

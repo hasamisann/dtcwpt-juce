@@ -1,0 +1,178 @@
+#include "dtcwpt_filter_bank_plan.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace dtcwpt::detail {
+
+const filters::FilterCoefficients& filterCoefficientsFor(const PlanNode& node, bool imaginaryTree) noexcept {
+    switch (node.branch) {
+        case BranchKind::root:
+            return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
+        case BranchKind::highpass:
+            return filters::PACKET;
+        case BranchKind::lowpass:
+            return imaginaryTree ? filters::QSHIFT14_IM : filters::QSHIFT14_RE;
+    }
+    return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
+}
+
+namespace {
+
+// computeTreePathMetrics handles per-branch delays while these checks guard the symmetric filter-pair invariant.
+static_assert(filters::CDF_RE.d0 == filters::CDF_IM.d0 && filters::CDF_RE.d0 == filters::CDF_RE.d1
+              && filters::CDF_IM.d0 == filters::CDF_IM.d1);
+static_assert(filters::QSHIFT14_RE.d0 == filters::QSHIFT14_IM.d0 && filters::QSHIFT14_RE.d0 == filters::QSHIFT14_RE.d1
+              && filters::QSHIFT14_IM.d0 == filters::QSHIFT14_IM.d1);
+static_assert(filters::PACKET.d0 == filters::QSHIFT14_RE.d0 && filters::PACKET.d0 == filters::PACKET.d1);
+
+int lastNonZeroTap(std::span<const double> kernel) noexcept {
+    for (std::size_t index = kernel.size(); index > 0; --index) {
+        if (std::fpclassify(kernel[index - 1]) != FP_ZERO) {
+            return static_cast<int>(index - 1);
+        }
+    }
+    return 0;
+}
+
+struct TreePathMetrics {
+    std::vector<int> pathDelays;
+    std::vector<int> analysisEnds;
+    std::vector<int> synthesisEnds;
+};
+
+TreePathMetrics computeTreePathMetrics(const FilterBankPlan& plan, bool imaginaryTree) {
+    const auto& nodes = plan.nodes;
+    const auto& bands = plan.bands;
+    const std::size_t numInternal = nodes.size();
+    const std::size_t numBands = bands.size();
+
+    TreePathMetrics metrics;
+    metrics.pathDelays.assign(numBands, 0);
+    metrics.analysisEnds.assign(numBands, 0);
+    metrics.synthesisEnds.assign(numBands, 0);
+
+    std::vector<int> nodeDelays(numInternal, 0);
+    std::vector<int> nodeAnalysisEnds(numInternal, 0);
+    std::vector<int> nodeSynthesisEnds(numInternal, 0);
+
+    for (std::size_t nodeIndex = 0; nodeIndex < numInternal; ++nodeIndex) {
+        const auto& node = nodes[nodeIndex];
+        const auto& coefs = filterCoefficientsFor(node, imaginaryTree);
+        const int weight = node.cell.stride();
+
+        auto propagateChild = [&](bool isLow) {
+            const int childIndex = isLow ? node.lowpassChildIndex : node.highpassChildIndex;
+            const bool isLeaf = isLow ? node.lowpassIsBand : node.highpassIsBand;
+            const int edgeDelay = (isLow ? coefs.d0 : coefs.d1) * weight;
+            const int analysisEnd = nodeAnalysisEnds[nodeIndex]
+                + lastNonZeroTap(isLow ? coefs.h0 : coefs.h1) * weight;
+            const int synthesisEnd = nodeSynthesisEnds[nodeIndex]
+                + lastNonZeroTap(isLow ? coefs.g0 : coefs.g1) * weight;
+            const int childDelay = nodeDelays[nodeIndex] + edgeDelay;
+
+            if (childIndex < 0) {
+                return;
+            }
+            if (isLeaf) {
+                const auto band = static_cast<std::size_t>(childIndex);
+                if (band < numBands) {
+                    metrics.pathDelays[band] = childDelay;
+                    metrics.analysisEnds[band] = analysisEnd;
+                    metrics.synthesisEnds[band] = synthesisEnd;
+                }
+            } else {
+                const auto internal = static_cast<std::size_t>(childIndex);
+                if (internal < numInternal) {
+                    nodeDelays[internal] = childDelay;
+                    nodeAnalysisEnds[internal] = analysisEnd;
+                    nodeSynthesisEnds[internal] = synthesisEnd;
+                }
+            }
+        };
+
+        propagateChild(true);
+        propagateChild(false);
+    }
+
+    return metrics;
+}
+
+void computeDerivedMetrics(FilterBankPlan& plan) {
+    const auto& bands = plan.bands;
+    const std::size_t numBands = bands.size();
+    const TreePathMetrics realMetrics = computeTreePathMetrics(plan, false);
+    const TreePathMetrics imagMetrics = computeTreePathMetrics(plan, true);
+
+    for (std::size_t band = 0; band < numBands; ++band) {
+        plan.latency = std::max(plan.latency,
+                                   std::max(realMetrics.pathDelays[band],
+                                            imagMetrics.pathDelays[band]));
+    }
+
+    for (std::size_t band = 0; band < numBands; ++band) {
+        const int rateFactor = bands[band].stride();
+        const int treeDelays[2] = {realMetrics.pathDelays[band], imagMetrics.pathDelays[band]};
+        const TreePathMetrics* treeMetrics[2] = {&realMetrics, &imagMetrics};
+        for (int tree = 0; tree < 2; ++tree) {
+            const int bandDelaySamples =
+                ((plan.latency - treeDelays[tree]) / rateFactor) * rateFactor;
+            const int tail = treeMetrics[tree]->analysisEnds[band]
+                + treeMetrics[tree]->synthesisEnds[band]
+                + bandDelaySamples - plan.latency;
+            plan.tailLength = std::max(plan.tailLength, tail);
+        }
+    }
+
+    plan.leafSubbandDelays.resize(numBands);
+    for (std::size_t band = 0; band < numBands; ++band) {
+        const int rateFactor = bands[band].stride();
+        plan.leafSubbandDelays[band] = (plan.latency - realMetrics.pathDelays[band]) / rateFactor;
+    }
+}
+
+} // namespace
+
+FilterBankPlan compileFilterBankPlan(const Topology& topology) {
+    FilterBankPlan plan;
+    const auto bands = topology.bands();
+    plan.bands.assign(bands.begin(), bands.end());
+    // A full binary tree has one fewer splitter than leaves, so appending children preserves references.
+    plan.nodes.reserve(bands.size() - 1);
+    std::vector<std::size_t> firstBands;
+    firstBands.reserve(bands.size() - 1);
+    plan.nodes.emplace_back();
+    firstBands.push_back(0);
+    for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
+        auto& node = plan.nodes[i];
+        const auto lower = node.cell.lowerHalf();
+        const auto upper = node.cell.upperHalf();
+        const auto lowerFirst = firstBands[i];
+        auto upperFirst = lowerFirst;
+        while (lower.contains(bands[upperFirst])) {
+            ++upperFirst;
+        }
+
+        // Decimation reverses spectral order in cells with odd frequency indices.
+        const bool mirrored = (node.cell.frequencyIndex & 1) != 0;
+        const auto connect = [&](BranchKind branch, int& index, bool& isBand) {
+            const bool useUpper = (branch == BranchKind::highpass) != mirrored;
+            const auto cell = useUpper ? upper : lower;
+            const auto first = useUpper ? upperFirst : lowerFirst;
+            isBand = bands[first] == cell;
+            if (isBand) {
+                index = static_cast<int>(first);
+            } else {
+                index = static_cast<int>(plan.nodes.size());
+                plan.nodes.push_back({cell, branch});
+                firstBands.push_back(first);
+            }
+        };
+        connect(BranchKind::lowpass, node.lowpassChildIndex, node.lowpassIsBand);
+        connect(BranchKind::highpass, node.highpassChildIndex, node.highpassIsBand);
+    }
+    computeDerivedMetrics(plan);
+    return plan;
+}
+
+} // namespace dtcwpt::detail

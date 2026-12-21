@@ -132,20 +132,6 @@ private:
     std::vector<double> envelope_;
 };
 
-bool rangesEqual(const std::vector<dtcwpt::NormalizedFrequencyRange>& first,
-                 const std::vector<dtcwpt::NormalizedFrequencyRange>& second) {
-    if (first.size() != second.size()) {
-        return false;
-    }
-    for (std::size_t index = 0; index < first.size(); ++index) {
-        if (!juce::exactlyEqual(first[index].lo, second[index].lo)
-            || !juce::exactlyEqual(first[index].hi, second[index].hi)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 double maxAbsValue(const std::vector<double>& samples) {
     double maximum = 0.0;
     for (double sample : samples) {
@@ -192,13 +178,20 @@ void testAllocationCounterPositiveControls() {
     if (tracksLibcAllocations()) {
         {
             dtcwpt_test::AllocationCounter counter;
+            bool allocated = false;
+            bool resized = false;
             {
                 dtcwpt_test::AllocationScope scope(counter);
                 juce::HeapBlock<double> block;
                 block.allocate(16, false);
+                double* volatile address = block.getData();
+                allocated = address != nullptr;
                 block.realloc(32);
+                address = block.getData();
+                resized = address != nullptr;
                 block.free();
             }
+            expect(allocated && resized, "HeapBlock returns storage after allocation and resizing");
             expect(counter.getAllocationCount() >= 2,
                    "HeapBlock malloc and realloc increment libc allocation count");
             expect(counter.getDeallocationCount() >= 2,
@@ -225,7 +218,7 @@ void testUnpreparedProcessorSafety() {
     dtcwpt::DTCWPTProcessor processor;
     expectEquals(processor.getLatency(), 0, "unprepared latency");
     expectEquals(processor.getTailLengthSamples(), 0, "unprepared tail length");
-    expect(processor.getDestinationFrequencyRanges().empty(), "unprepared frequency ranges empty");
+    expect(processor.getTopology() == TopologySpec{}, "unprepared topology has two halves");
 
     juce::AudioBuffer<double> main(2, 32);
     for (int channel = 0; channel < 2; ++channel) {
@@ -245,7 +238,7 @@ void testUnpreparedProcessorSafety() {
         processor.reset();
         (void) processor.getLatency();
         (void) processor.getTailLengthSamples();
-        (void) processor.getDestinationFrequencyRanges();
+        (void) processor.getTopology();
     } catch (...) {
         threw = true;
     }
@@ -256,7 +249,7 @@ void testUnpreparedProcessorSafety() {
 }
 
 void testResetContract() {
-    const auto config = makeTopology(fullPacketPaths(3), 3);
+    const auto config = dtcwpt::Topology::fullPacket(3);
     {
         dtcwpt::DTCWPTProcessor processor;
         processor.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 1);
@@ -277,7 +270,7 @@ void testResetContract() {
     }
 
     {
-        const auto stereoConfig = makeTopology(fullPacketPaths(3), 3);
+        const auto stereoConfig = dtcwpt::Topology::fullPacket(3);
         auto stateful = std::make_unique<StatefulMixBandProcessor>();
         auto* statefulObserved = stateful.get();
         dtcwpt::DTCWPTProcessor firstProcessor;
@@ -342,9 +335,9 @@ void testResetContract() {
 }
 
 void testReprepareContract() {
-    const auto depthEightFull = makeTopology(fullPacketPaths(8), 8);
-    const auto depthFourDwt = makeTopology(waveletTreePaths(4), 4);
-    const auto asymmetric = makeTopology(asymmetricMixedPaths(), 12);
+    const auto depthEightFull = dtcwpt::Topology::fullPacket(8);
+    const auto depthFourDwt = dtcwpt::Topology::octaveBand(4);
+    const auto asymmetric = mixedDepthTopology();
 
     dtcwpt::DTCWPTProcessor processor;
     processor.prepareToPlay(44100.0, 256, depthEightFull, 2);
@@ -375,7 +368,7 @@ void testReprepareContract() {
                      step.name + ": latency matches fresh prepare");
         expectEquals(processor.getTailLengthSamples(), reference.getTailLengthSamples(),
                      step.name + ": tail length matches fresh prepare");
-        expect(rangesEqual(processor.getDestinationFrequencyRanges(), reference.getDestinationFrequencyRanges()),
+        expect(processor.getTopology() == reference.getTopology(),
                step.name + ": frequency ranges match fresh prepare");
 
         const int latency = processor.getLatency();
@@ -421,7 +414,7 @@ void testReprepareContract() {
     }
 
     {
-        const auto config = makeTopology(fullPacketPaths(2), 2);
+        const auto config = dtcwpt::Topology::fullPacket(2);
         const auto monoInput = makeMultiChannelSignal(1, seededWhiteNoise(128, 801U));
 
         dtcwpt::DTCWPTProcessor stereoPrepared;
@@ -435,7 +428,7 @@ void testReprepareContract() {
     }
 
     {
-        const auto config = makeTopology(fullPacketPaths(2), 2);
+        const auto config = dtcwpt::Topology::fullPacket(2);
         const auto left = seededWhiteNoise(128, 811U);
         const auto right = seededWhiteNoise(128, 812U);
         const auto extra = seededWhiteNoise(128, 813U);
@@ -456,7 +449,7 @@ void testReprepareContract() {
     }
 
     {
-        const auto config = makeTopology(fullPacketPaths(2), 2);
+        const auto config = dtcwpt::Topology::fullPacket(2);
         const auto left = seededWhiteNoise(128, 821U);
         const auto right = seededWhiteNoise(128, 822U);
         MultiChannelSignal twoChannelInput{left, right};
@@ -476,7 +469,7 @@ void testReprepareContract() {
 }
 
 void testStrongExceptionSafetyInvalidArguments() {
-    const auto config = makeTopology(fullPacketPaths(3), 3);
+    const auto config = dtcwpt::Topology::fullPacket(3);
     dtcwpt::DTCWPTProcessor subject;
     dtcwpt::DTCWPTProcessor control;
     subject.prepareToPlay(kSampleRate, kPreparedBlockSize, config, 2);
@@ -484,7 +477,7 @@ void testStrongExceptionSafetyInvalidArguments() {
 
     const int baselineLatency = subject.getLatency();
     const int baselineTail = subject.getTailLengthSamples();
-    const auto baselineRanges = subject.getDestinationFrequencyRanges();
+    const auto baselineTopology = subject.getTopology();
 
     auto initialInput = MultiChannelSignal{
         seededWhiteNoise(64, 901U),
@@ -495,7 +488,6 @@ void testStrongExceptionSafetyInvalidArguments() {
     expect(maxAbsDifference(initialSubject, initialControl) <= 1.0e-12,
            "subject and control start aligned");
 
-    const std::vector<TopologySpec> invalidTopologies{TopologySpec{}};
     const std::vector<double> invalidSampleRates{
         0.0, -48000.0, std::numeric_limits<double>::quiet_NaN(),
         std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()
@@ -514,7 +506,7 @@ void testStrongExceptionSafetyInvalidArguments() {
         expect(threwInvalidArgument, label + " throws std::invalid_argument");
         expectEquals(subject.getLatency(), baselineLatency, label + ": latency unchanged");
         expectEquals(subject.getTailLengthSamples(), baselineTail, label + ": tail unchanged");
-        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
+        expect(subject.getTopology() == baselineTopology,
                label + ": frequency ranges unchanged");
 
         auto continuation = MultiChannelSignal{
@@ -527,11 +519,6 @@ void testStrongExceptionSafetyInvalidArguments() {
                label + ": ongoing streaming reconstruction remains uncorrupted");
     };
 
-    for (std::size_t index = 0; index < invalidTopologies.size(); ++index) {
-        rejectAndVerify([&]() {
-            subject.prepareToPlay(kSampleRate, kPreparedBlockSize, invalidTopologies[index], 2);
-        }, "malformed topology " + juce::String(static_cast<int>(index)));
-    }
     for (double sampleRate : invalidSampleRates) {
         rejectAndVerify([&]() {
             subject.prepareToPlay(sampleRate, kPreparedBlockSize, config, 2);
@@ -559,8 +546,8 @@ void testStrongExceptionSafetyInvalidArguments() {
 }
 
 void testStrongExceptionSafetyAllocationFailures() {
-    const auto topologyA = makeTopology(waveletTreePaths(5), 5);
-    const auto topologyB = makeTopology(fullPacketPaths(4), 4);
+    const auto topologyA = dtcwpt::Topology::octaveBand(5);
+    const auto topologyB = dtcwpt::Topology::fullPacket(4);
     constexpr double targetSampleRate = 44100.0;
     constexpr int targetBlockSize = 128;
     constexpr int warmupSamples = 640;
@@ -584,7 +571,7 @@ void testStrongExceptionSafetyAllocationFailures() {
     dtcwpt::DTCWPTProcessor latencyProbe;
     latencyProbe.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyA, 2);
     const int expectedLatency = latencyProbe.getLatency();
-    expectEquals(expectedLatency, 398, "depth-5 wavelet tree latency reference");
+    expectEquals(expectedLatency, 398, "depth-5 octave band latency reference");
     expect(warmupSamples >= expectedLatency + 242,
            "warmup exceeds filter latency and tail");
 
@@ -602,7 +589,7 @@ void testStrongExceptionSafetyAllocationFailures() {
 
         const int baselineLatency = subject.getLatency();
         const int baselineTail = subject.getTailLengthSamples();
-        const auto baselineRanges = subject.getDestinationFrequencyRanges();
+        const auto baselineTopology = subject.getTopology();
 
         bool threwBadAlloc = false;
         bool threwOther = false;
@@ -632,7 +619,7 @@ void testStrongExceptionSafetyAllocationFailures() {
                      "latency unchanged after allocation failure");
         expectEquals(subject.getTailLengthSamples(), baselineTail,
                      "tail unchanged after allocation failure");
-        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
+        expect(subject.getTopology() == baselineTopology,
                "frequency ranges unchanged after allocation failure");
 
         const auto subjectOutput = runStream(subject, continuationInput, {17, 31, 64, 150}).output;
@@ -650,8 +637,8 @@ void testStrongExceptionSafetyAllocationFailures() {
 }
 
 void testStrongExceptionSafetyBandProcessorPrepareFailures() {
-    const auto topologyA = makeTopology(waveletTreePaths(4), 4);
-    const auto topologyB = makeTopology(fullPacketPaths(3), 3);
+    const auto topologyA = dtcwpt::Topology::octaveBand(4);
+    const auto topologyB = dtcwpt::Topology::fullPacket(3);
     constexpr int warmupSamples = 320;
     constexpr int continuationSamples = 640;
     const auto warmupInput = MultiChannelSignal{
@@ -681,7 +668,6 @@ void testStrongExceptionSafetyBandProcessorPrepareFailures() {
         const auto baselineTopology = subject.getTopology();
         const int baselineLatency = subject.getLatency();
         const int baselineTail = subject.getTailLengthSamples();
-        const auto baselineRanges = subject.getDestinationFrequencyRanges();
         const double baselineState = subjectObserved->stateValue;
         const int baselineProcessCount = subjectObserved->processCount;
         expect(juce::exactlyEqual(subjectObserved->stateValue, controlObserved->stateValue),
@@ -705,8 +691,6 @@ void testStrongExceptionSafetyBandProcessorPrepareFailures() {
         expect(subject.getTopology() == control.getTopology(), modeName + ": topology matches control");
         expectEquals(subject.getLatency(), baselineLatency, modeName + ": latency unchanged");
         expectEquals(subject.getTailLengthSamples(), baselineTail, modeName + ": tail unchanged");
-        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
-               modeName + ": frequency ranges unchanged");
         expectEquals(subjectObserved->prepareCount, 1, modeName + ": prepare count unchanged");
         expectEquals(subjectObserved->resetCount, 1, modeName + ": reset count unchanged");
         expectEquals(subjectObserved->processCount, baselineProcessCount,
@@ -748,7 +732,6 @@ void testStrongExceptionSafetyBandProcessorPrepareFailures() {
         const auto baselineTopology = subject.getTopology();
         const int baselineLatency = subject.getLatency();
         const int baselineTail = subject.getTailLengthSamples();
-        const auto baselineRanges = subject.getDestinationFrequencyRanges();
         const double baselineState = subjectObserved->stateValue;
         const int baselineProcessCount = subjectObserved->processCount;
 
@@ -768,8 +751,6 @@ void testStrongExceptionSafetyBandProcessorPrepareFailures() {
         expect(subject.getTopology() == baselineTopology, modeName + ": setBandProcessor keeps topology");
         expectEquals(subject.getLatency(), baselineLatency, modeName + ": setBandProcessor keeps latency");
         expectEquals(subject.getTailLengthSamples(), baselineTail, modeName + ": setBandProcessor keeps tail");
-        expect(rangesEqual(subject.getDestinationFrequencyRanges(), baselineRanges),
-               modeName + ": setBandProcessor keeps frequency ranges");
         expectEquals(subjectObserved->prepareCount, 1, modeName + ": old processor prepare count unchanged");
         expectEquals(subjectObserved->resetCount, 1, modeName + ": old processor reset count unchanged");
         expectEquals(subjectObserved->processCount, baselineProcessCount,
@@ -793,11 +774,13 @@ void testStrongExceptionSafetyBandProcessorPrepareFailures() {
 }
 
 void testStrongExceptionSafetyBankPrepare() {
-    const auto topologyA = makeTopology(waveletTreePaths(3), 3);
-    const auto topologyB = makeTopology(fullPacketPaths(4), 4);
+    auto planA = dtcwpt::detail::compileFilterBankPlan(TopologySpec::octaveBand(3));
+    const auto planB = dtcwpt::detail::compileFilterBankPlan(TopologySpec::fullPacket(4));
     constexpr int blockSize = 64;
     constexpr int numChannels = 2;
-    const std::vector<int> delaysA{1, 0, 2, 1};
+    planA.leafSubbandDelays = {1, 0, 2, 1};
+    auto invalidPlan = planA;
+    invalidPlan.leafSubbandDelays.back() = -1;
     const auto warmup = seededWhiteNoise(128, 3101U);
     const auto continuation = seededWhiteNoise(96, 3102U);
 
@@ -813,9 +796,9 @@ void testStrongExceptionSafetyBankPrepare() {
     std::size_t analysisAllocations = 0;
     {
         dtcwpt::DualTreeAnalysisBank probe;
-        probe.prepare(topologyA, blockSize, numChannels, delaysA);
+        probe.prepare(planA, blockSize, numChannels);
         analysisAllocations = countAllocationsDuring([&] {
-            probe.prepare(topologyB, blockSize, 1, {});
+            probe.prepare(planB, blockSize, 1);
         });
     }
     expect(analysisAllocations > 0, "analysis bank prepare allocates at least once");
@@ -827,8 +810,8 @@ void testStrongExceptionSafetyBankPrepare() {
     for (std::size_t target : analysisTargets) {
         dtcwpt::DualTreeAnalysisBank subject;
         dtcwpt::DualTreeAnalysisBank control;
-        subject.prepare(topologyA, blockSize, numChannels, delaysA);
-        control.prepare(topologyA, blockSize, numChannels, delaysA);
+        subject.prepare(planA, blockSize, numChannels);
+        control.prepare(planA, blockSize, numChannels);
         subject.processChannel(0, warmup.data(), 64);
         control.processChannel(0, warmup.data(), 64);
         subject.processChannel(1, warmup.data() + 64, 64);
@@ -836,7 +819,7 @@ void testStrongExceptionSafetyBankPrepare() {
 
         bool rejected = false;
         try {
-            subject.prepare(topologyA, blockSize, numChannels, std::array{1, 0, 2, -1});
+            subject.prepare(invalidPlan, blockSize, numChannels);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
@@ -847,7 +830,7 @@ void testStrongExceptionSafetyBankPrepare() {
         {
             ScopedAllocationFailureInjector injector(target);
             try {
-                subject.prepare(topologyB, blockSize, 1, {});
+                subject.prepare(planB, blockSize, 1);
             } catch (const std::bad_alloc&) {
                 threwBadAlloc = true;
             } catch (...) {
@@ -892,9 +875,9 @@ void testStrongExceptionSafetyBankPrepare() {
     std::size_t synthesisAllocations = 0;
     {
         dtcwpt::DualTreeSynthesisBank probe;
-        probe.prepare(topologyA, numChannels);
+        probe.prepare(planA, numChannels);
         synthesisAllocations = countAllocationsDuring([&] {
-            probe.prepare(topologyB, 1);
+            probe.prepare(planB, 1);
         });
     }
     expect(synthesisAllocations > 0, "synthesis bank prepare allocates at least once");
@@ -905,11 +888,11 @@ void testStrongExceptionSafetyBankPrepare() {
     };
     for (std::size_t target : synthesisTargets) {
         dtcwpt::DualTreeAnalysisBank analysis;
-        analysis.prepare(topologyA, blockSize, 1, delaysA);
+        analysis.prepare(planA, blockSize, 1);
         dtcwpt::DualTreeSynthesisBank subject;
         dtcwpt::DualTreeSynthesisBank control;
-        subject.prepare(topologyA, 1);
-        control.prepare(topologyA, 1);
+        subject.prepare(planA, 1);
+        control.prepare(planA, 1);
 
         std::array<double, 64> warmupSubject{};
         std::array<double, 64> warmupControl{};
@@ -930,7 +913,7 @@ void testStrongExceptionSafetyBankPrepare() {
         {
             ScopedAllocationFailureInjector injector(target);
             try {
-                subject.prepare(topologyB, 1);
+                subject.prepare(planB, 1);
             } catch (const std::bad_alloc&) {
                 threwBadAlloc = true;
             } catch (...) {
@@ -960,7 +943,7 @@ void testStrongExceptionSafetyBankPrepare() {
 }
 
 void testRealtimeAllocationAndNoexcept() {
-    const auto config = makeTopology(fullPacketPaths(4), 4);
+    const auto config = dtcwpt::Topology::fullPacket(4);
     constexpr int oversizedLength = 4 * kPreparedBlockSize + 13;
     juce::AudioBuffer<double> normal(2, kPreparedBlockSize);
     juce::AudioBuffer<double> zero(2, 0);

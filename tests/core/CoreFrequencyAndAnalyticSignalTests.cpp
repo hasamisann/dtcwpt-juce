@@ -3,7 +3,6 @@
 #include "../util/TopologyFixtures.h"
 
 #include <dtcwpt/dtcwpt_band_processor.h>
-#include <dtcwpt/dtcwpt_frequency_mapping.h>
 #include <dtcwpt/dtcwpt_processor.h>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -24,33 +23,6 @@ namespace {
 
 constexpr double kSampleRate = 48000.0;
 constexpr double kTwoPi = 6.28318530717958647692;
-
-std::string grayCodePath(int depth, std::uint32_t index) {
-    const std::uint32_t gray = index ^ (index >> 1);
-    std::string path;
-    path.reserve(static_cast<std::size_t>(depth));
-    for (int bit = depth - 1; bit >= 0; --bit) {
-        path.push_back(((gray >> bit) & 1U) != 0U ? 'H' : 'L');
-    }
-    return path;
-}
-
-std::uint32_t grayDecodeIndex(const std::string& path) {
-    std::uint32_t previousBit = 0;
-    std::uint32_t binary = 0;
-    for (char character : path) {
-        const std::uint32_t grayBit = character == 'H' ? 1U : 0U;
-        const std::uint32_t decodedBit = previousBit ^ grayBit;
-        binary = (binary << 1U) | decodedBit;
-        previousBit = decodedBit;
-    }
-    return binary;
-}
-
-double oracleLowerEdge(const std::string& path) {
-    const std::uint32_t index = grayDecodeIndex(path);
-    return static_cast<double>(index) / std::ldexp(1.0, static_cast<int>(path.size()));
-}
 
 class EnergyAccumulator : public dtcwpt::BandProcessor {
 public:
@@ -199,237 +171,44 @@ public:
     double imagEnergy = 0.0;
 };
 
-void testGrayCodeOracle() {
-    for (int depth = 1; depth <= 8; ++depth) {
-        const std::uint32_t count = std::uint32_t{1} << static_cast<std::uint32_t>(depth);
-        for (std::uint32_t index = 0; index < count; ++index) {
-            const std::string path = grayCodePath(depth, index);
-            const double width = std::ldexp(1.0, -depth);
-            const double expectedLo = static_cast<double>(index) * width;
-            const double expectedHi = expectedLo + width;
-            const auto range = dtcwpt::getNormalizedFrequencyRange(path);
-            expectWithinAbsoluteError(range.lo, expectedLo, 1.0e-15,
-                                      "Gray oracle lower edge depth " + juce::String(depth)
-                                          + " index " + juce::String(static_cast<int>(index)));
-            expectWithinAbsoluteError(range.hi, expectedHi, 1.0e-15,
-                                      "Gray oracle upper edge depth " + juce::String(depth)
-                                          + " index " + juce::String(static_cast<int>(index)));
-            expectEquals(dtcwpt::getFrequencyOrderIndex(path), static_cast<std::uint64_t>(index),
-                         "Gray oracle order index depth " + juce::String(depth)
-                             + " index " + juce::String(static_cast<int>(index)));
-        }
-    }
-
-    for (int depth = 9; depth <= 12; ++depth) {
-        const std::uint32_t count = std::uint32_t{1} << static_cast<std::uint32_t>(depth);
-        const std::uint32_t half = count / 2U;
-        const std::vector<std::uint32_t> indices{
-            0U, 1U, 2U, 3U,
-            half - 1U, half, half + 1U,
-            count / 3U, (2U * count) / 3U,
-            count - 4U, count - 3U, count - 2U, count - 1U
-        };
-        for (std::uint32_t index : indices) {
-            const std::string path = grayCodePath(depth, index);
-            const double width = std::ldexp(1.0, -depth);
-            const double expectedLo = static_cast<double>(index) * width;
-            const double expectedHi = expectedLo + width;
-            const auto range = dtcwpt::getNormalizedFrequencyRange(path);
-            expectWithinAbsoluteError(range.lo, expectedLo, 1.0e-15,
-                                      "sampled Gray oracle lower edge depth " + juce::String(depth));
-            expectWithinAbsoluteError(range.hi, expectedHi, 1.0e-15,
-                                      "sampled Gray oracle upper edge depth " + juce::String(depth));
-            expectEquals(dtcwpt::getFrequencyOrderIndex(path), static_cast<std::uint64_t>(index),
-                         "sampled Gray oracle order index depth " + juce::String(depth));
-        }
-    }
-}
-
-void expectSortedAgainstGrayOracle(const std::vector<std::string>& input, const juce::String& label) {
-    auto oracleSort = [](std::vector<std::string> values, bool descending) {
-        std::stable_sort(values.begin(), values.end(),
-                         [descending](const std::string& first, const std::string& second) {
-                             const double firstLo = oracleLowerEdge(first);
-                             const double secondLo = oracleLowerEdge(second);
-                             return descending ? (firstLo > secondLo) : (firstLo < secondLo);
-                         });
-        return values;
-    };
-
-    const auto ascending = oracleSort(input, false);
-    auto expectedAscending = input;
-    dtcwpt::sortPathsByFrequency(expectedAscending, false);
-    expect(expectedAscending == ascending,
-           label + " ascending sort matches independent Gray-code oracle");
-
-    const auto descending = oracleSort(input, true);
-    auto expectedDescending = input;
-    dtcwpt::sortPathsByFrequency(expectedDescending, true);
-    expect(expectedDescending == descending,
-           label + " descending sort matches independent Gray-code oracle");
-
-    for (std::size_t index = 1; index < expectedAscending.size(); ++index) {
-        expect(oracleLowerEdge(expectedAscending[index - 1]) <= oracleLowerEdge(expectedAscending[index]),
-               label + ": ascending oracle edges are monotonic");
-    }
-    for (std::size_t index = 1; index < expectedDescending.size(); ++index) {
-        expect(oracleLowerEdge(expectedDescending[index - 1]) >= oracleLowerEdge(expectedDescending[index]),
-               label + ": descending oracle edges are monotonic");
-    }
-}
-
-void testGrayCodeMappingBasics() {
-    const auto root = dtcwpt::getNormalizedFrequencyRange(std::string());
-    expectWithinAbsoluteError(root.lo, 0.0, 1.0e-15, "root lower edge");
-    expectWithinAbsoluteError(root.hi, 1.0, 1.0e-15, "root upper edge");
-    expectEquals(static_cast<int>(dtcwpt::getFrequencyOrderIndex(std::string())), 0, "root order index");
-
-    const std::vector<std::string> ascending{
-        "LLL", "LLH", "LHH", "LHL", "HHL", "HHH", "HLH", "HLL"
-    };
-    for (std::size_t index = 0; index < ascending.size(); ++index) {
-        const auto range = dtcwpt::getNormalizedFrequencyRange(ascending[index]);
-        const double expectedLo = static_cast<double>(index) / 8.0;
-        const double expectedHi = static_cast<double>(index + 1) / 8.0;
-        expectWithinAbsoluteError(range.lo, expectedLo, 1.0e-15,
-                                  juce::String(ascending[index]) + " lower edge");
-        expectWithinAbsoluteError(range.hi, expectedHi, 1.0e-15,
-                                  juce::String(ascending[index]) + " upper edge");
-        expectEquals(static_cast<int>(dtcwpt::getFrequencyOrderIndex(ascending[index])),
-                     static_cast<int>(index),
-                     juce::String(ascending[index]) + " order index");
-    }
-
-    for (int depth = 1; depth <= 12; ++depth) {
-        const std::string dcPath(static_cast<std::size_t>(depth), 'L');
-        const std::string nyquistPath = "H" + std::string(static_cast<std::size_t>(depth - 1), 'L');
-        const auto dcRange = dtcwpt::getNormalizedFrequencyRange(dcPath);
-        const auto nyquistRange = dtcwpt::getNormalizedFrequencyRange(nyquistPath);
-        expectWithinAbsoluteError(dcRange.lo, 0.0, 1.0e-15, "DC-touching band lower edge");
-        expectWithinAbsoluteError(nyquistRange.hi, 1.0, 1.0e-15, "Nyquist-touching band upper edge");
-        expectEquals(static_cast<int>(dtcwpt::getFrequencyOrderIndex(dcPath)), 0,
-                     "DC band order index");
-        const std::uint64_t highestIndex = (std::uint64_t{1} << static_cast<std::uint64_t>(depth)) - 1;
-        expectEquals(dtcwpt::getFrequencyOrderIndex(nyquistPath), highestIndex,
-                     "Nyquist band order index");
-        if (depth >= 3) {
-            const std::string allHigh(static_cast<std::size_t>(depth), 'H');
-            expect(dtcwpt::getNormalizedFrequencyRange(allHigh).hi < 1.0,
-                   "all-H path should not touch Nyquist at depth " + juce::String(depth));
-        }
-    }
-
-    for (int depth = 1; depth <= 6; ++depth) {
-        std::vector<std::pair<double, std::uint64_t>> orderedBands;
-        orderedBands.reserve(static_cast<std::size_t>(1 << depth));
-        for (int mask = 0; mask < (1 << depth); ++mask) {
-            std::string path;
-            for (int bit = depth - 1; bit >= 0; --bit) {
-                path.push_back(((mask >> bit) & 1) != 0 ? 'H' : 'L');
-            }
-            const auto range = dtcwpt::getNormalizedFrequencyRange(path);
-            expectWithinAbsoluteError(range.hi - range.lo, std::ldexp(1.0, -depth), 1.0e-15,
-                                      "path band width equals 2^-depth");
-            orderedBands.emplace_back(range.lo, dtcwpt::getFrequencyOrderIndex(path));
-        }
-        std::sort(orderedBands.begin(), orderedBands.end());
-        for (std::size_t index = 0; index < orderedBands.size(); ++index) {
-            expectEquals(orderedBands[index].second, static_cast<std::uint64_t>(index),
-                         "frequency order index matches lower-edge rank");
-        }
-    }
-}
-
-void expectDestinationRangesForTopology(const TopologySpec& config, const juce::String& label) {
-    const auto& paths = pathsOf(config);
-    dtcwpt::DTCWPTProcessor processor;
-    processor.prepareToPlay(kSampleRate, 64, config, 1);
-    const auto ranges = processor.getDestinationFrequencyRanges();
-    expectEquals(static_cast<int>(ranges.size()),
-                 static_cast<int>(paths.size()),
-                 label + ": destination range count");
-    double widthSum = 0.0;
-    for (std::size_t index = 0; index < ranges.size(); ++index) {
-        const std::size_t depth = paths[index].size();
-        const auto expected = dtcwpt::getNormalizedFrequencyRange(paths[index]);
-        expectWithinAbsoluteError(ranges[index].lo, expected.lo, 1.0e-15, label + ": range order lower edge");
-        expectWithinAbsoluteError(ranges[index].hi, expected.hi, 1.0e-15, label + ": range order upper edge");
-        expect(ranges[index].lo >= 0.0, label + ": lower edge non-negative");
-        expect(ranges[index].lo < ranges[index].hi, label + ": range non-empty");
-        expect(ranges[index].hi <= 1.0, label + ": upper edge bounded");
-        const double width = std::ldexp(1.0, -static_cast<int>(depth));
-        expectWithinAbsoluteError(ranges[index].hi - ranges[index].lo, width, 1.0e-15,
-                                  label + ": band width equals 2^-depth");
-        widthSum += ranges[index].hi - ranges[index].lo;
-    }
-    expectWithinAbsoluteError(widthSum, 1.0, 1.0e-12, label + ": band widths sum to one");
-    for (std::size_t first = 0; first < ranges.size(); ++first) {
-        for (std::size_t second = first + 1; second < ranges.size(); ++second) {
-            const bool disjoint = ranges[first].hi <= ranges[second].lo
-                               || ranges[second].hi <= ranges[first].lo;
-            expect(disjoint, label + ": ranges pairwise disjoint");
-        }
-    }
-}
-
-void testDestinationRangesAndSorting() {
-    expectDestinationRangesForTopology(makeTopology({"L", "H"}, 1), "depth-1 full packet");
-    expectDestinationRangesForTopology(makeTopology(shuffledPaths(fullPacketPaths(3), 5U), 3),
-                                       "shuffled depth-3 full packet");
-    expectDestinationRangesForTopology(makeTopology(waveletTreePaths(5), 5), "wavelet tree depth 5");
-    expectDestinationRangesForTopology(makeTopology(asymmetricMixedPaths(), 12), "asymmetric mixed topology");
-    expectDestinationRangesForTopology(makeTopology(randomValidPaths(6, 42U), 6), "random mixed seed 42");
-    expectDestinationRangesForTopology(makeTopology(randomValidPaths(7, 1337U), 7), "random mixed seed 1337");
-
-    std::vector<std::string> mixed{"HHH", "L", "HLL", "HLH", "HHL"};
-    dtcwpt::sortPathsByFrequency(mixed);
-    expect(mixed == std::vector<std::string>{"L", "HHL", "HHH", "HLH", "HLL"},
-           "sortPathsByFrequency ascending known mixed set");
-    dtcwpt::sortPathsByFrequency(mixed, true);
-    expect(mixed == std::vector<std::string>{"HLL", "HLH", "HHH", "HHL", "L"},
-           "sortPathsByFrequency descending known mixed set");
-
-    expectSortedAgainstGrayOracle(asymmetricMixedPaths(), "asymmetric mixed set");
-    expectSortedAgainstGrayOracle(shuffledPaths(asymmetricMixedPaths(), 17U), "shuffled asymmetric set 17");
-    expectSortedAgainstGrayOracle(shuffledPaths(asymmetricMixedPaths(), 2026U), "shuffled asymmetric set 2026");
-
-    auto shuffledAsymmetric = shuffledPaths(asymmetricMixedPaths(), 17U);
-    auto ascending = shuffledAsymmetric;
-    dtcwpt::sortPathsByFrequency(ascending, false);
-    for (std::size_t index = 1; index < ascending.size(); ++index) {
-        const double previous = dtcwpt::getNormalizedFrequencyRange(ascending[index - 1]).lo;
-        const double current = dtcwpt::getNormalizedFrequencyRange(ascending[index]).lo;
-        expect(previous <= current, "ascending sort lower edges are monotonic");
-    }
-    auto descending = shuffledAsymmetric;
-    dtcwpt::sortPathsByFrequency(descending, true);
-    for (std::size_t index = 1; index < descending.size(); ++index) {
-        const double previous = dtcwpt::getNormalizedFrequencyRange(descending[index - 1]).lo;
-        const double current = dtcwpt::getNormalizedFrequencyRange(descending[index]).lo;
-        expect(previous >= current, "descending sort lower edges are monotonic");
-    }
-    std::vector<std::string> sortedAscending = ascending;
-    std::vector<std::string> sortedDescending = descending;
-    std::reverse(sortedDescending.begin(), sortedDescending.end());
-    expect(sortedAscending == sortedDescending, "descending sort reverses ascending order");
-}
-
 struct SelectivityTopology {
     std::string name;
     TopologySpec config;
 };
 
 std::vector<SelectivityTopology> buildSelectivityTopologies() {
-    const std::vector<std::string> deepUnderHigh{
-        "L",
-        "HLLL", "HLLH", "HLHL", "HLHH", "HHLL", "HHLH", "HHHL", "HHHH"
-    };
     return {
-        {"full packet depth 3", makeTopology(fullPacketPaths(3), 3)},
-        {"full packet depth 4", makeTopology(fullPacketPaths(4), 4)},
-        {"wavelet tree depth 5", makeTopology(waveletTreePaths(5), 5)},
-        {"asymmetric tree under H", makeTopology(deepUnderHigh, 12)}
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3)},
+        {"full packet depth 4", dtcwpt::Topology::fullPacket(4)},
+        {"octave band depth 5", dtcwpt::Topology::octaveBand(5)},
+        {"subdivided upper half", dtcwpt::Topology::fromBandDepths({1, 4, 4, 4, 4, 4, 4, 4, 4})}
     };
+}
+
+void testCenterResponses() {
+    for (const auto& config : {TopologySpec::fullPacket(3), TopologySpec::fullPacket(5), mixedDepthTopology()}) {
+        dtcwpt::DTCWPTProcessor processor;
+        auto accumulator = std::make_unique<EnergyAccumulator>();
+        auto* measured = accumulator.get();
+        measured->warmupInputSample = 1024;
+        processor.setBandProcessor(std::move(accumulator));
+        processor.prepareToPlay(kSampleRate, 1024, config, 1);
+        std::vector<std::vector<double>> responses;
+        for (const auto cell : config.bands()) {
+            processor.reset();
+            const double center = (cell.frequencyIndex + 0.5) * kSampleRate / (2 << cell.depth);
+            const auto tone = singleSine(4096, center, kSampleRate, 0.5, 0.0);
+            runStream(processor, makeMultiChannelSignal(1, tone), {64});
+            responses.push_back(measured->energies);
+        }
+        for (std::size_t band = 0; band < responses.size(); ++band) {
+            for (std::size_t tone = 0; tone < responses.size(); ++tone) {
+                if (tone + 1 < band || band + 1 < tone) {
+                    expect(responses[band][band] > responses[tone][band], "center response exceeds distant tones");
+                }
+            }
+        }
+    }
 }
 
 void testPhysicalFilterBankSelectivity() {
@@ -439,7 +218,7 @@ void testPhysicalFilterBankSelectivity() {
     constexpr double amplitude = 0.5;
 
     for (const auto& topology : buildSelectivityTopologies()) {
-        const auto& paths = pathsOf(topology.config);
+        const auto bands = topology.config.bands();
         dtcwpt::DTCWPTProcessor energyProcessor;
         auto accumulator = std::make_unique<EnergyAccumulator>();
         auto* accumulated = accumulator.get();
@@ -454,9 +233,9 @@ void testPhysicalFilterBankSelectivity() {
         zeroingProcessor.prepareToPlay(kSampleRate, maxBlockSize, topology.config, 1);
         const int latency = zeroingProcessor.getLatency();
 
-        for (std::size_t bandIndex = 0; bandIndex < paths.size(); ++bandIndex) {
-            const auto& path = paths[bandIndex];
-            const auto range = dtcwpt::getNormalizedFrequencyRange(path);
+        for (std::size_t bandIndex = 0; bandIndex < bands.size(); ++bandIndex) {
+            const auto band = bands[bandIndex];
+            const auto range = band.frequencyRange();
             const double centerNormalized = 0.5 * (range.lo + range.hi);
             const double centerFrequency = centerNormalized * kSampleRate * 0.5;
             const auto sine = singleSine(totalSamples, centerFrequency, kSampleRate, amplitude, 0.0);
@@ -465,26 +244,8 @@ void testPhysicalFilterBankSelectivity() {
             auto signal = makeMultiChannelSignal(1, sine);
             runStream(energyProcessor, signal, {64});
             const auto energies = accumulated->energies;
-            expect(energies.size() == paths.size(),
+            expect(energies.size() == bands.size(),
                    topology.name + ": energy count matches band count");
-
-            std::vector<std::string> frequencyOrder = paths;
-            dtcwpt::sortPathsByFrequency(frequencyOrder, false);
-            const auto position = static_cast<std::size_t>(
-                std::find(frequencyOrder.begin(), frequencyOrder.end(), path) - frequencyOrder.begin());
-            std::vector<std::size_t> neighborIndices;
-            if (position > 0) {
-                const auto found = std::find(paths.begin(), paths.end(), frequencyOrder[position - 1]);
-                if (found != paths.end()) {
-                    neighborIndices.push_back(static_cast<std::size_t>(found - paths.begin()));
-                }
-            }
-            if (position + 1 < frequencyOrder.size()) {
-                const auto found = std::find(paths.begin(), paths.end(), frequencyOrder[position + 1]);
-                if (found != paths.end()) {
-                    neighborIndices.push_back(static_cast<std::size_t>(found - paths.begin()));
-                }
-            }
 
             const double ownEnergy = energies[bandIndex];
             bool strictlyMaximumOutsideNeighbors = ownEnergy > 0.0;
@@ -493,8 +254,7 @@ void testPhysicalFilterBankSelectivity() {
                 if (energies[other] > energies[maximumIndex]) {
                     maximumIndex = other;
                 }
-                const bool isNeighbor = std::find(neighborIndices.begin(), neighborIndices.end(), other)
-                                     != neighborIndices.end();
+                const bool isNeighbor = other + 1 == bandIndex || other == bandIndex + 1;
                 if (other != bandIndex && !isNeighbor && !(ownEnergy > energies[other])) {
                     strictlyMaximumOutsideNeighbors = false;
                 }
@@ -507,7 +267,7 @@ void testPhysicalFilterBankSelectivity() {
                     detail += juce::String(static_cast<int>(other)) + "="
                             + juce::String(energies[other], 6) + " ";
                 }
-                expect(false, juce::String(topology.name) + " band " + juce::String(path)
+                expect(false, juce::String(topology.name) + " band " + juce::String(static_cast<int>(bandIndex))
                               + " center " + juce::String(centerFrequency, 1)
                               + " should dominate subband energy: " + detail);
             } else {
@@ -522,7 +282,7 @@ void testPhysicalFilterBankSelectivity() {
             const double referenceRms = rmsInRange(sine, warmup, totalSamples - latency);
             const double attenuationDb = 20.0 * std::log10((referenceRms + 1.0e-30) / (residualRms + 1.0e-30));
             expect(attenuationDb > 5.0,
-                   juce::String(topology.name) + " band " + juce::String(path)
+                   juce::String(topology.name) + " band " + juce::String(static_cast<int>(bandIndex))
                        + " zeroing attenuation " + juce::String(attenuationDb, 2) + " dB");
         }
     }
@@ -551,24 +311,24 @@ std::vector<double> makeAmplitudeModulatedBurst(int totalSamples, int centerSamp
 void testPerBandShiftInvarianceOfLocalizedBurst() {
     struct BurstTopology {
         std::string name;
-        std::vector<std::string> paths;
+        TopologySpec config;
         int depth;
     };
     const std::vector<BurstTopology> topologies{
-        {"full packet depth 3", fullPacketPaths(3), 3},
-        {"wavelet tree depth 6", waveletTreePaths(6), 6}
+        {"full packet depth 3", TopologySpec::fullPacket(3), 3},
+        {"octave band depth 6", TopologySpec::octaveBand(6), 6}
     };
     for (const auto& topology : topologies) {
-        const auto config = makeTopology(topology.paths, topology.depth);
-        for (std::size_t bandIndex = 0; bandIndex < topology.paths.size(); ++bandIndex) {
-            const auto& path = topology.paths[bandIndex];
-            const auto range = dtcwpt::getNormalizedFrequencyRange(path);
+        const auto& config = topology.config;
+        for (std::size_t bandIndex = 0; bandIndex < config.bands().size(); ++bandIndex) {
+            const auto band = config.bands()[bandIndex];
+            const auto range = band.frequencyRange();
             const double centerFrequency = 0.5 * (range.lo + range.hi) * kSampleRate * 0.5;
-            const int stride = 1 << static_cast<int>(path.size());
+            const int stride = band.stride();
             const int halfWidth = stride * 16;
             const int totalSamples = topology.depth <= 3 ? 2048 : 4096;
             const int centerSample = halfWidth + 80;
-            const juce::String label = juce::String(topology.name) + " band " + juce::String(path)
+            const juce::String label = juce::String(topology.name) + " band " + juce::String(static_cast<int>(bandIndex))
                 + " stride " + juce::String(stride);
             double minComplexDb = std::numeric_limits<double>::infinity();
             double maxComplexDb = -std::numeric_limits<double>::infinity();
@@ -668,19 +428,19 @@ void testPerBandShiftInvarianceOfLocalizedBurst() {
 void testAnalyticShiftInvarianceAndEnvelopeSmoothness() {
     struct ShiftTopology {
         std::string name;
-        std::vector<std::string> paths;
+        TopologySpec config;
         int depth;
     };
     const std::vector<ShiftTopology> topologies{
-        {"full packet depth 3", fullPacketPaths(3), 3},
-        {"full packet depth 4", fullPacketPaths(4), 4},
-        {"wavelet tree depth 6", waveletTreePaths(6), 6}
+        {"full packet depth 3", TopologySpec::fullPacket(3), 3},
+        {"full packet depth 4", TopologySpec::fullPacket(4), 4},
+        {"octave band depth 6", TopologySpec::octaveBand(6), 6}
     };
 
     constexpr int totalSamples = 4096;
     constexpr int impulseOffset = 512;
     for (const auto& topology : topologies) {
-        const auto config = makeTopology(topology.paths, topology.depth);
+        const auto& config = topology.config;
         const int shiftCount = 1 << topology.depth;
         double minComplexDb = std::numeric_limits<double>::infinity();
         double maxComplexDb = -std::numeric_limits<double>::infinity();
@@ -715,13 +475,9 @@ void testAnalyticShiftInvarianceAndEnvelopeSmoothness() {
                    + juce::String(realVariationDb, 6) + " dB");
     }
 
-    const auto paths = fullPacketPaths(3);
-    const std::string targetPath = "LHL";
-    const auto config = makeTopology(paths, 3);
-    const int targetIndex = static_cast<int>(
-        std::find(paths.begin(), paths.end(), targetPath) - paths.begin());
-    expect(targetIndex >= 0 && targetIndex < static_cast<int>(paths.size()), "target band present");
-    const auto range = dtcwpt::getNormalizedFrequencyRange(targetPath);
+    const auto config = dtcwpt::Topology::fullPacket(3);
+    constexpr int targetIndex = 3;
+    const auto range = config.bands()[targetIndex].frequencyRange();
     const double frequency = 0.5 * (range.lo + range.hi) * kSampleRate * 0.5;
     constexpr int toneSamples = 4096 * 2;
 
@@ -778,10 +534,8 @@ public:
 
     void runTest() override {
         dtcwpt_test::activeUnitTest() = this;
-        beginTest("Gray-code frequency mapping and destination range contracts");
-        testGrayCodeOracle();
-        testGrayCodeMappingBasics();
-        testDestinationRangesAndSorting();
+        beginTest("Each band responds most strongly to its own center outside adjacent centers");
+        testCenterResponses();
 
         beginTest("Physical filter bank selectivity and zero-band attenuation");
         testPhysicalFilterBankSelectivity();

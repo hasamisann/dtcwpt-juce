@@ -1,3 +1,5 @@
+#include "../util/ReferenceAudio.h"
+#include <random>
 #include "../util/SignalLab.h"
 #include "../util/SpecAssertions.h"
 #include "../util/TopologyFixtures.h"
@@ -37,19 +39,18 @@ std::vector<TopologyCase> buildReconstructionTopologies() {
     std::vector<TopologyCase> cases;
     for (int depth : {1, 2, 3, 5, 8, 12}) {
         cases.push_back({"full packet depth " + std::to_string(depth),
-                         makeTopology(fullPacketPaths(depth), depth)});
+                         dtcwpt::Topology::fullPacket(depth)});
     }
     for (int depth = 1; depth <= 12; ++depth) {
-        cases.push_back({"wavelet tree depth " + std::to_string(depth),
-                         makeTopology(waveletTreePaths(depth), depth)});
+        cases.push_back({"octave band depth " + std::to_string(depth),
+                         dtcwpt::Topology::octaveBand(depth)});
     }
     cases.push_back({"asymmetric mixed topology",
-                     makeTopology(asymmetricMixedPaths(), 12)});
+                     mixedDepthTopology()});
     for (unsigned int seed : {42U, 1337U, 2024U}) {
         const int maxDepth = seed == 42U ? 6 : (seed == 1337U ? 7 : 5);
-        const auto paths = randomValidPaths(maxDepth, seed);
         cases.push_back({"random mixed seed " + std::to_string(seed),
-                         makeTopology(paths, maxDepth)});
+                         randomTopology(maxDepth, seed)});
     }
     return cases;
 }
@@ -275,9 +276,9 @@ void testReconstructionMseAcrossSampleRates() {
         TopologySpec config;
     };
     const std::vector<RateTopology> topologies{
-        {"full packet depth 3", makeTopology(fullPacketPaths(3), 3)},
-        {"wavelet tree depth 6", makeTopology(waveletTreePaths(6), 6)},
-        {"asymmetric mixed topology", makeTopology(asymmetricMixedPaths(), 12)}
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3)},
+        {"octave band depth 6", dtcwpt::Topology::octaveBand(6)},
+        {"asymmetric mixed topology", mixedDepthTopology()}
     };
     constexpr int inputSamples = 512;
     constexpr int blockSize = 64;
@@ -318,13 +319,48 @@ void testReconstructionMseAcrossSampleRates() {
     }
 }
 
+class FrequencyGain final : public dtcwpt::BandProcessor {
+public:
+    void prepare(double, int, int, int) override {}
+    void reset() noexcept override {}
+    void processAllBands(dtcwpt::BandData& data) noexcept override {
+        for (std::size_t i = 0; i < data.descriptors.size(); ++i) {
+            auto& view = data.bands[0][i];
+            const double gain = 1.0 - data.descriptors[i].frequencyRange().lo / 2.0;
+            for (std::size_t n = 0; n < view.numSamples; ++n) {
+                view.re[n] *= gain;
+                view.im[n] *= gain;
+            }
+        }
+    }
+};
+
+void verifyReferenceAudio(const TopologySpec& config, const std::array<double, 256>& reference) {
+    std::mt19937 rng(1);
+    std::vector<double> input(2048);
+    for (auto& sample : input) {
+        sample = static_cast<double>(rng()) / 2147483648.0 - 1.0;
+    }
+    dtcwpt::DTCWPTProcessor processor;
+    processor.setBandProcessor(std::make_unique<FrequencyGain>());
+    processor.prepareToPlay(48000.0, 256, config, 1);
+    const auto result = runStream(processor, makeMultiChannelSignal(1, input), {256});
+    double worst = 0.0;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const double actual = result.output.at(0).at(i + static_cast<std::size_t>(result.latency));
+        expect(std::isfinite(actual), "weighted output is finite");
+        worst = std::max(worst, std::abs(actual - reference[i]));
+    }
+    expect(worst <= 1.0e-9, "maximum weighted output error " + juce::String(worst, 16));
+}
+
 void testTailContractForTopology(const TopologyCase& topologyCase) {
-    const auto& paths = pathsOf(topologyCase.config);
+    const auto bands = topologyCase.config.bands();
     std::size_t deepestIndex = 0;
     std::size_t deepestLength = 0;
-    for (std::size_t index = 0; index < paths.size(); ++index) {
-        if (paths[index].size() > deepestLength) {
-            deepestLength = paths[index].size();
+    for (std::size_t index = 0; index < bands.size(); ++index) {
+        if (bands[index].depth > deepestLength) {
+            deepestLength = bands[index].depth;
             deepestIndex = index;
         }
     }
@@ -392,11 +428,11 @@ void testTailLengthReferenceBounds() {
         int expectedTail;
     };
     const std::vector<TailReferenceCase> cases{
-        {"full packet depth 1", makeTopology(fullPacketPaths(1), 1), 8, 7},
-        {"full packet depth 3", makeTopology(fullPacketPaths(3), 3), 86, 85},
-        {"wavelet tree depth 8", makeTopology(waveletTreePaths(8), 8), 3310, 3309},
-        {"wavelet tree depth 12", makeTopology(waveletTreePaths(12), 12), 53230, 53229},
-        {"asymmetric mixed topology", makeTopology(asymmetricMixedPaths(), 12), 398, 397}
+        {"full packet depth 1", dtcwpt::Topology::fullPacket(1), 8, 7},
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3), 86, 85},
+        {"octave band depth 8", dtcwpt::Topology::octaveBand(8), 3310, 3309},
+        {"octave band depth 12", dtcwpt::Topology::octaveBand(12), 53230, 53229},
+        {"asymmetric mixed topology", mixedDepthTopology(), 398, 397}
     };
     for (const auto& reference : cases) {
         dtcwpt::DTCWPTProcessor processor;
@@ -459,7 +495,7 @@ void testSignalLabErrorMetrics() {
            "NaN range gives infinite RMS");
 
     dtcwpt::DTCWPTProcessor processor;
-    processor.prepareToPlay(kSampleRate, 64, makeTopology({"L", "H"}, 1), 1);
+    processor.prepareToPlay(kSampleRate, 64, dtcwpt::Topology{}, 1);
     const auto signal = makeMultiChannelSignal(1, std::vector<double>(16, 0.0));
     bool threwInvalidArgument = false;
     try {
@@ -475,21 +511,21 @@ void testLatencyValuesAndInvariance() {
     dtcwpt::DTCWPTProcessor unprepared;
     expectEquals(unprepared.getTailLengthSamples(), 0, "fresh processor tail length");
 
-    const auto depthOne = makeTopology({"L", "H"}, 1);
+    const auto depthOne = dtcwpt::Topology{};
     expectEquals(findLatency(depthOne), 8, "depth-1 full packet filter-path latency");
 
-    const auto dwtSix = makeTopology(waveletTreePaths(6), 6);
-    expectEquals(findLatency(dwtSix), 814, "6-stage wavelet tree filter-path latency");
+    const auto dwtSix = dtcwpt::Topology::octaveBand(6);
+    expectEquals(findLatency(dwtSix), 814, "6-stage octave band filter-path latency");
 
-    const auto dwtTwelve = makeTopology(waveletTreePaths(12), 12);
-    expectEquals(findLatency(dwtTwelve), 53230, "12-stage wavelet tree filter-path latency");
+    const auto dwtTwelve = dtcwpt::Topology::octaveBand(12);
+    expectEquals(findLatency(dwtTwelve), 53230, "12-stage octave band filter-path latency");
 
-    const auto fullEight = makeTopology(fullPacketPaths(8), 8);
+    const auto fullEight = dtcwpt::Topology::fullPacket(8);
     expectEquals(findLatency(fullEight), 3310, "depth-8 full packet filter-path latency");
-    expectEquals(findLatency(makeTopology(fullPacketPaths(12), 12)), 53230,
+    expectEquals(findLatency(dtcwpt::Topology::fullPacket(12)), 53230,
                  "depth-12 full packet filter-path latency");
 
-    const auto asymmetric = makeTopology(asymmetricMixedPaths(), 12);
+    const auto asymmetric = mixedDepthTopology();
     const int reference = findLatency(asymmetric);
     for (double sampleRate : {44100.0, 96000.0}) {
         expectEquals(latencyFor(asymmetric, sampleRate, 64, 1), reference,
@@ -501,20 +537,7 @@ void testLatencyValuesAndInvariance() {
     }
     expectEquals(latencyFor(asymmetric, kSampleRate, 64, 2), reference,
                  "latency invariant to channel count");
-    expectEquals(findLatency(makeTopology(reversedPaths(asymmetricMixedPaths()), 12)), reference,
-                 "latency invariant to reversed destination order");
-    expectEquals(findLatency(makeTopology(shuffledPaths(asymmetricMixedPaths(), 2026U), 12)), reference,
-                 "latency invariant to shuffled destination order");
 
-    const auto depthThree = fullPacketPaths(3);
-    expectEquals(findLatency(makeTopology(shuffledPaths(depthThree, 5U), 3)),
-                 findLatency(makeTopology(depthThree, 3)),
-                 "latency invariant to depth-3 destination permutation");
-
-    const auto dwtSixPaths = waveletTreePaths(6);
-    expectEquals(findLatency(makeTopology(reversedPaths(dwtSixPaths), 6)),
-                 findLatency(makeTopology(dwtSixPaths, 6)),
-                 "latency invariant to wavelet tree destination permutation");
 }
 
 }
@@ -534,7 +557,7 @@ public:
         {
             const auto cases = buildReconstructionTopologies();
             for (const auto& topologyCase : cases) {
-                expect(isCompleteBinaryLeafSet(pathsOf(topologyCase.config)),
+                expect(isCompleteDyadicPartition(bandDepths(topologyCase.config), 12),
                        juce::String(topologyCase.name) + ": fixture valid");
                 verifyTopologyReconstruction(topologyCase);
             }
@@ -543,15 +566,20 @@ public:
         beginTest("Full delayed reconstruction MSE stays below -100 dB at 44.1, 48 and 96 kHz");
         testReconstructionMseAcrossSampleRates();
 
-        beginTest("getLatency is invariant to runtime settings and destination order");
+        beginTest("SPEC-204 Frequency-weighted audio matches reference samples");
+        verifyReferenceAudio(TopologySpec::fullPacket(3), fullPacket3Reference);
+        verifyReferenceAudio(mixedDepthTopology(), mixedReference);
+        verifyReferenceAudio(TopologySpec::octaveBand(6), octaveBand6Reference);
+
+        beginTest("getLatency is invariant to runtime settings");
         testLatencyValuesAndInvariance();
 
         beginTest("getTailLengthSamples has tight reference values and bounds ring-out");
         testTailLengthReferenceBounds();
-        testTailContractForTopology({"full packet depth 3", makeTopology(fullPacketPaths(3), 3)});
-        testTailContractForTopology({"wavelet tree depth 3", makeTopology(waveletTreePaths(3), 3)});
-        testTailContractForTopology({"wavelet tree depth 6", makeTopology(waveletTreePaths(6), 6)});
-        testTailContractForTopology({"asymmetric mixed topology", makeTopology(asymmetricMixedPaths(), 12)});
+        testTailContractForTopology({"full packet depth 3", dtcwpt::Topology::fullPacket(3)});
+        testTailContractForTopology({"octave band depth 3", dtcwpt::Topology::octaveBand(3)});
+        testTailContractForTopology({"octave band depth 6", dtcwpt::Topology::octaveBand(6)});
+        testTailContractForTopology({"asymmetric mixed topology", mixedDepthTopology()});
     }
 };
 

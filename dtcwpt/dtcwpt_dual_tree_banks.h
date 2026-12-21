@@ -2,29 +2,14 @@
 
 #include "dtcwpt_analysis_node.h"
 #include "dtcwpt_delay_buffer.h"
-#include "dtcwpt_filter_coeffs.h"
+#include "dtcwpt_filter_bank_plan.h"
 #include "dtcwpt_synthesis_node.h"
-#include "dtcwpt_topology.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <vector>
 
 namespace dtcwpt {
-
-inline const filters::FilterCoefficients& filterCoefficientsForBranch(BranchKind branch,
-                                                                       bool imaginaryTree) noexcept {
-    switch (branch) {
-        case BranchKind::root:
-            return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
-        case BranchKind::highChild:
-            return filters::PACKET;
-        case BranchKind::lowChild:
-            return imaginaryTree ? filters::QSHIFT14_IM : filters::QSHIFT14_RE;
-    }
-    return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
-}
 
 class DualTreeAnalysisBank {
 public:
@@ -39,8 +24,7 @@ public:
     DualTreeAnalysisBank(DualTreeAnalysisBank&&) noexcept = default;
     DualTreeAnalysisBank& operator=(DualTreeAnalysisBank&&) noexcept = default;
 
-    void prepare(const Topology& topology, int maxBlockSize, int channelNum,
-                 std::span<const int> leafSubbandDelays);
+    void prepare(const detail::FilterBankPlan& plan, int maxBlockSize, int channelNum);
 
     void processChannel(int channel, const double* input, std::size_t numSamples) noexcept;
 
@@ -73,7 +57,7 @@ private:
                  std::size_t numSamples) noexcept;
 
     int maxBlockSize_ = 0;
-    std::vector<InternalNode> links_;
+    std::vector<detail::PlanNode> links_;
     std::vector<ChannelStorage> channels_;
     std::vector<DenseWorkItem> worklist_;
 };
@@ -82,10 +66,10 @@ class DualTreeSynthesisBank {
 public:
     struct SynthesisTickPlan {
         int internalIndex = -1;
-        int lowChildIndex = -1;
-        int highChildIndex = -1;
-        bool lowIsLeaf = false;
-        bool highIsLeaf = false;
+        int lowpassChildIndex = -1;
+        int highpassChildIndex = -1;
+        bool lowpassIsBand = false;
+        bool highpassIsBand = false;
     };
 
     DualTreeSynthesisBank() = default;
@@ -94,7 +78,7 @@ public:
     DualTreeSynthesisBank(DualTreeSynthesisBank&&) noexcept = default;
     DualTreeSynthesisBank& operator=(DualTreeSynthesisBank&&) noexcept = default;
 
-    void prepare(const Topology& topology, int channelNum);
+    void prepare(const detail::FilterBankPlan& plan, int channelNum);
 
     void processChannelAndAverage(int channel,
                                   const DualTreeAnalysisBank& mainBank,

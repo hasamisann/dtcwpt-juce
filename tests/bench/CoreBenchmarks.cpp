@@ -74,10 +74,10 @@ public:
 
     void runTest() override {
         beginTest("DTCWPTProcessor DWT depth 6 stereo passthrough");
-        runCase("DWT depth 6", dtcwpt_test::makeTopology(dtcwpt_test::waveletTreePaths(6), 6));
+        runCase("DWT depth 6", dtcwpt::Topology::octaveBand(6));
 
         beginTest("DTCWPTProcessor full packet depth 8 stereo passthrough");
-        runCase("full packet depth 8", dtcwpt_test::makeTopology(dtcwpt_test::fullPacketPaths(8), 8));
+        runCase("full packet depth 8", dtcwpt::Topology::fullPacket(8));
     }
 
 private:
