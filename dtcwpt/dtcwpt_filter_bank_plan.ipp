@@ -6,15 +6,14 @@
 namespace dtcwpt::detail {
 
 const filters::FilterCoefficients& filterCoefficientsFor(const PlanNode& node, bool imaginaryTree) noexcept {
-    switch (node.branch) {
-        case BranchKind::root:
-            return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
-        case BranchKind::highpass:
-            return filters::PACKET;
-        case BranchKind::lowpass:
-            return imaginaryTree ? filters::QSHIFT14_IM : filters::QSHIFT14_RE;
+    if (node.cell.depth == 0) {
+        return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
     }
-    return imaginaryTree ? filters::CDF_IM : filters::CDF_RE;
+    // Shared filters preserve the Hilbert pair already formed in interior bands (Bayram & Selesnick, 2008, Fig. 6).
+    if (node.cell.isLowestFrequencyBand() || node.cell.isHighestFrequencyBand()) {
+        return imaginaryTree ? filters::QSHIFT14_IM : filters::QSHIFT14_RE;
+    }
+    return filters::PACKET;
 }
 
 namespace {
@@ -155,8 +154,7 @@ FilterBankPlan compileFilterBankPlan(const Topology& topology) {
 
         // Decimation reverses spectral order in cells with odd frequency indices.
         const bool mirrored = (node.cell.frequencyIndex & 1) != 0;
-        const auto connect = [&](BranchKind branch, int& index, bool& isBand) {
-            const bool useUpper = (branch == BranchKind::highpass) != mirrored;
+        const auto connect = [&](bool useUpper, int& index, bool& isBand) {
             const auto cell = useUpper ? upper : lower;
             const auto first = useUpper ? upperFirst : lowerFirst;
             isBand = bands[first] == cell;
@@ -164,12 +162,12 @@ FilterBankPlan compileFilterBankPlan(const Topology& topology) {
                 index = static_cast<int>(first);
             } else {
                 index = static_cast<int>(plan.nodes.size());
-                plan.nodes.push_back({cell, branch});
+                plan.nodes.push_back({cell});
                 firstBands.push_back(first);
             }
         };
-        connect(BranchKind::lowpass, node.lowpassChildIndex, node.lowpassIsBand);
-        connect(BranchKind::highpass, node.highpassChildIndex, node.highpassIsBand);
+        connect(mirrored, node.lowpassChildIndex, node.lowpassIsBand);
+        connect(!mirrored, node.highpassChildIndex, node.highpassIsBand);
     }
     computeDerivedMetrics(plan);
     return plan;

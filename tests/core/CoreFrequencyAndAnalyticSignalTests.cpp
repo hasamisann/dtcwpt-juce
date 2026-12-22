@@ -425,6 +425,61 @@ void testPerBandShiftInvarianceOfLocalizedBurst() {
     }
 }
 
+void testInteriorBandEnvelopeRipple() {
+    constexpr int blockSize = 256;
+    constexpr int toneSamples = 262144;
+    juce::AudioBuffer<double> buffer(1, blockSize);
+    for (int depth = 2; depth <= 6; ++depth) {
+        const auto topology = TopologySpec::fullPacket(depth);
+        const auto bandSamples = static_cast<std::size_t>(toneSamples >> depth);
+        dtcwpt::DTCWPTProcessor processor;
+        auto capture = std::make_unique<TargetBandCapture>();
+        auto* captured = capture.get();
+        captured->real.reserve(bandSamples);
+        captured->imag.reserve(bandSamples);
+        processor.setBandProcessor(std::move(capture));
+        processor.prepareToPlay(kSampleRate, blockSize, topology, 1);
+
+        double worstDb = 0.0;
+        for (int band = 1; band < topology.numBands() - 1; ++band) {
+            captured->targetBand = band;
+            const auto range = topology.bands()[static_cast<std::size_t>(band)].frequencyRange();
+            for (double position : {0.25, 0.5137, 0.75}) {
+                processor.reset();
+                const double omega = 0.5 * kTwoPi * (range.lo + position * (range.hi - range.lo));
+                for (int offset = 0; offset < toneSamples; offset += blockSize) {
+                    auto* samples = buffer.getWritePointer(0);
+                    for (int i = 0; i < blockSize; ++i) {
+                        samples[i] = std::sin(omega * (offset + i));
+                    }
+                    processor.processBlock(buffer);
+                }
+
+                const auto label = "depth " + juce::String(depth) + " band " + juce::String(band)
+                                 + " position " + juce::String(position, 4);
+                expect(captured->real.size() == bandSamples && captured->imag.size() == bandSamples, label);
+                double minimum = std::numeric_limits<double>::infinity();
+                double maximum = 0.0;
+                for (std::size_t i = bandSamples / 2; i < bandSamples; ++i) {
+                    const double magnitude = std::hypot(captured->real.at(i), captured->imag.at(i));
+                    if (!std::isfinite(magnitude)) {
+                        minimum = 0.0;
+                        break;
+                    }
+                    minimum = std::min(minimum, magnitude);
+                    maximum = std::max(maximum, magnitude);
+                }
+                const double rippleDb = minimum > 0.0 ? 20.0 * std::log10(maximum / minimum)
+                                                      : std::numeric_limits<double>::infinity();
+                expect(rippleDb <= 0.5, label + " ripple " + juce::String(rippleDb, 6) + " dB");
+                worstDb = std::max(worstDb, rippleDb);
+            }
+        }
+        requireActiveUnitTest()->logMessage("Depth " + juce::String(depth) + " maximum envelope ripple "
+                                            + juce::String(worstDb, 6) + " dB");
+    }
+}
+
 void testAnalyticShiftInvarianceAndEnvelopeSmoothness() {
     struct ShiftTopology {
         std::string name;
@@ -542,6 +597,9 @@ public:
 
         beginTest("Analytic Hilbert pair shift invariance and envelope smoothness");
         testAnalyticShiftInvarianceAndEnvelopeSmoothness();
+
+        beginTest("Interior full-packet bands have at most 0.5 dB of steady-state complex envelope ripple");
+        testInteriorBandEnvelopeRipple();
 
         beginTest("Per-band complex energy and input-time-aligned envelope shift invariance");
         testPerBandShiftInvarianceOfLocalizedBurst();

@@ -5,11 +5,8 @@
 
 namespace dtcwpt::detail {
 
-enum class BranchKind : std::uint8_t { root, lowpass, highpass };
-
 struct PlanNode {
     BandDescriptor cell;
-    BranchKind branch = BranchKind::root;
     int lowpassChildIndex = -1;
     int highpassChildIndex = -1;
     bool lowpassIsBand = false;

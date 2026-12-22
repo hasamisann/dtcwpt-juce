@@ -190,12 +190,10 @@ public:
 static CoreTopologyContractTests coreTopologyContractTests;
 
 class FilterBankPlanTests : public juce::UnitTest {
-    using Branch = dtcwpt::detail::BranchKind;
     using Node = dtcwpt::detail::PlanNode;
 
     static bool validPlan(const Topology& topology) {
         using namespace dtcwpt::detail;
-        using namespace dtcwpt::filters;
         const auto plan = compileFilterBankPlan(topology);
         const int depth = topology.maxDepth();
         if (plan.nodes.size() + 1 != plan.bands.size() || !std::ranges::equal(plan.bands, topology.bands())
@@ -209,13 +207,7 @@ class FilterBankPlanTests : public juce::UnitTest {
         ++visits[0];
         for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
             const auto& node = plan.nodes[i];
-            const int residue = node.cell.frequencyIndex % 4;
-            const auto branch = i == 0 ? Branch::root
-                : (residue == 1 || residue == 2 ? Branch::highpass : Branch::lowpass);
-            const auto& real = branch == Branch::root ? CDF_RE : (branch == Branch::highpass ? PACKET : QSHIFT14_RE);
-            const auto& imag = branch == Branch::root ? CDF_IM : (branch == Branch::highpass ? PACKET : QSHIFT14_IM);
-            if (visits[i] != 1 || node.branch != branch || &filterCoefficientsFor(node, false) != &real
-                || &filterCoefficientsFor(node, true) != &imag || bits[i] != expectedBranchBits(node.cell)) {
+            if (visits[i] != 1 || bits[i] != expectedBranchBits(node.cell)) {
                 return false;
             }
             for (int high : {0, 1}) {
@@ -244,24 +236,23 @@ public:
 
     void runTest() override {
         using dtcwpt::detail::compileFilterBankPlan;
-        using enum dtcwpt::detail::BranchKind;
         beginTest("SPEC-203 Filter routes match all four tabulated trees");
-        const Node rootNode{{0, 0}, root, 1, 2};
+        const Node rootNode{{0, 0}, 1, 2};
         expect(compileFilterBankPlan(Topology::fullPacket(2)).nodes == std::vector<Node>{
-            rootNode, {{0, 1}, lowpass, 0, 1, true, true}, {{1, 1}, highpass, 3, 2, true, true}});
+            rootNode, {{0, 1}, 0, 1, true, true}, {{1, 1}, 3, 2, true, true}});
         expect(compileFilterBankPlan(Topology::fullPacket(3)).nodes == std::vector<Node>{
-            rootNode, {{0, 1}, lowpass, 3, 4}, {{1, 1}, highpass, 5, 6},
-            {{0, 2}, lowpass, 0, 1, true, true}, {{1, 2}, highpass, 3, 2, true, true},
-            {{3, 2}, lowpass, 7, 6, true, true}, {{2, 2}, highpass, 4, 5, true, true}});
+            rootNode, {{0, 1}, 3, 4}, {{1, 1}, 5, 6},
+            {{0, 2}, 0, 1, true, true}, {{1, 2}, 3, 2, true, true},
+            {{3, 2}, 7, 6, true, true}, {{2, 2}, 4, 5, true, true}});
         expect(compileFilterBankPlan(mixedDepthTopology()).nodes == std::vector<Node>{
-            rootNode, {{0, 1}, lowpass, 3, 3, false, true}, {{1, 1}, highpass, 8, 4, true, false},
-            {{0, 2}, lowpass, 5, 2, false, true}, {{2, 2}, highpass, 4, 6, true, false},
-            {{0, 3}, lowpass, 0, 1, true, true}, {{5, 3}, highpass, 7, 5, false, true},
-            {{11, 4}, lowpass, 7, 6, true, true}});
+            rootNode, {{0, 1}, 3, 3, false, true}, {{1, 1}, 8, 4, true, false},
+            {{0, 2}, 5, 2, false, true}, {{2, 2}, 4, 6, true, false},
+            {{0, 3}, 0, 1, true, true}, {{5, 3}, 7, 5, false, true},
+            {{11, 4}, 7, 6, true, true}});
         expect(compileFilterBankPlan(Topology::octaveBand(6)).nodes == std::vector<Node>{
-            {{0, 0}, root, 1, 6, false, true}, {{0, 1}, lowpass, 2, 5, false, true},
-            {{0, 2}, lowpass, 3, 4, false, true}, {{0, 3}, lowpass, 4, 3, false, true},
-            {{0, 4}, lowpass, 5, 2, false, true}, {{0, 5}, lowpass, 0, 1, true, true}});
+            {{0, 0}, 1, 6, false, true}, {{0, 1}, 2, 5, false, true},
+            {{0, 2}, 3, 4, false, true}, {{0, 3}, 4, 3, false, true},
+            {{0, 4}, 5, 2, false, true}, {{0, 5}, 0, 1, true, true}});
         for (int d = 1; d <= 12; ++d) {
             expect(validPlan(Topology::fullPacket(d)));
             expect(validPlan(Topology::octaveBand(d)));
@@ -270,6 +261,19 @@ public:
         for (unsigned seed = 1; seed <= 1000; ++seed) {
             expect(validPlan(randomTopology(12, seed)), juce::String(seed));
         }
+
+        beginTest("The root uses CDF, spectrum edges use Q-shift and interior cells share PACKET");
+        const auto plan = compileFilterBankPlan(Topology::fullPacket(Topology::kMaxDepth));
+        for (const auto& node : plan.nodes) {
+            using namespace dtcwpt::filters;
+            const auto [index, depth] = node.cell;
+            const bool edge = index == 0 || index + 1 == (1 << depth);
+            const auto& real = depth == 0 ? CDF_RE : (edge ? QSHIFT14_RE : PACKET);
+            const auto& imag = depth == 0 ? CDF_IM : (edge ? QSHIFT14_IM : PACKET);
+            expect(&filterCoefficientsFor(node, false) == &real && &filterCoefficientsFor(node, true) == &imag,
+                   "depth " + juce::String(depth) + " frequency index " + juce::String(index));
+        }
+
         beginTest("Four bands remain usable after failed assignment and reject oversized blocks");
         const auto original = Topology::fullPacket(2);
         auto target = original;

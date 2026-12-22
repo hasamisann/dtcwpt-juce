@@ -431,15 +431,15 @@ The standard Discrete Wavelet Transform (DWT) recursively splits only the low-pa
 
 The Dual-Tree Complex Wavelet Transform (DT-CWT) [1] mitigates shift variance by running two parallel filter banks that form an approximate Hilbert pair, yielding nearly shift-invariant magnitudes and separated phase. The Dual-Tree Complex Wavelet Packet Transform (DT-CWPT) [2] generalizes this structure by also recursively splitting high-pass branches, enabling arbitrary frequency tilings beyond a fixed logarithmic layout.
 
-#### Filter Coefficients
+#### Filter Coefficients and Assignment Rule
 
-The implementation selects filter sets based on tree level and node position. At Level 1, the imaginary tree has a 1-sample delay; at Level >= 2 on low-pass child branches, a half-sample delay difference between the real and imaginary trees produces the approximate 90-degree phase shift required for the Hilbert pair.
+Filter assignment follows Bayram & Selesnick (2008) [2], Section III and Fig. 6. The root node ($d = 0$) uses the CDF 9/7 biorthogonal pair with a 1-sample delay in the imaginary tree. For subsequent nodes at depth $d \ge 1$, the dual-tree Kingsbury Q-shift pair (with a half-sample delay offset between trees) is assigned only to cells touching the spectrum edges ($c = 0$ at DC or $c = 2^d - 1$ at Nyquist). Interior cells ($0 < c < 2^d - 1$), whose subbands already form an approximate Hilbert pair, are split using the same perfect-reconstruction filter set (`PACKET`) in both trees so analyticity is preserved.
 
-| Target Node | Filter Set | Analysis Taps (h0 / h1) | Synthesis Taps (g0 / g1) |
+| Target Node (depth $d$, frequency index $c$) | Filter Set (Real / Imaginary) | Analysis Taps (h0 / h1) | Synthesis Taps (g0 / g1) |
 |---|---|---|---|
-| Root (Level 1) | CDF 9/7 biorthogonal (`CDF_RE` / `CDF_IM`) | 10 / 8 | 8 / 10 |
-| Low-pass child (Level >= 2) | Kingsbury Q-shift (`QSHIFT14_RE` / `QSHIFT14_IM`) | 14 / 14 | 14 / 14 |
-| High-pass child (Level >= 2) | `PACKET` (identical coefficients to `QSHIFT14_RE`) | 14 / 14 | 14 / 14 |
+| Root ($d = 0$) | CDF 9/7 biorthogonal (`CDF_RE` / `CDF_IM`) | 10 / 8 | 8 / 10 |
+| Spectrum-edge cell ($d \ge 1$, $c = 0$ or $c = 2^d - 1$) | Kingsbury Q-shift (`QSHIFT14_RE` / `QSHIFT14_IM`) | 14 / 14 | 14 / 14 |
+| Interior cell ($d \ge 1$, $0 < c < 2^d - 1$) | Shared `PACKET` (identical coefficients to `QSHIFT14_RE`) | 14 / 14 | 14 / 14 |
 
 #### Perfect Reconstruction Conditions
 
