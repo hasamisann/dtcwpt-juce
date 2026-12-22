@@ -97,12 +97,17 @@ public:
         expect(highest.stride() == 4096 && highest.frequencyRange() == dtcwpt::NormalizedFrequencyRange{4095.0 / 4096, 1.0});
         expect(root.isHighestFrequencyBand() && highest.isHighestFrequencyBand());
         expect(root.contains(highest) && highest.contains(highest) && !highest.contains(root));
-        for (const auto band : std::array<BandDescriptor, 8>{{
-                 {1, 0}, {65535, 2}, {4096, 12}, {0, 13}, {8191, 13}, {0, 32}, {0, 255}, {65535, 255}}}) {
+        expect(!BandDescriptor{0, 12}.lowerHalf().isValid());
+        expect(!highest.upperHalf().isValid());
+        for (const auto band : std::array<BandDescriptor, 9>{{
+                 {1, 0}, {65535, 2}, {32768, 5}, {4096, 12}, {0, 13}, {8191, 13}, {0, 32}, {0, 255}, {65535, 255}}}) {
             expect(!band.isValid());
             expectEquals(band.stride(), band.depth <= 12 ? 1 << band.depth : 0);
             expect(band.frequencyRange() == dtcwpt::NormalizedFrequencyRange{0.0, 0.0});
+            expect(!band.isLowestFrequencyBand());
             expect(!band.isHighestFrequencyBand());
+            expect(!band.lowerHalf().isValid());
+            expect(!band.upperHalf().isValid());
             expect(!band.contains(band) && !root.contains(band) && !band.contains(highest));
         }
 

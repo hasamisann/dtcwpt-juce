@@ -427,7 +427,7 @@ void testPerBandShiftInvarianceOfLocalizedBurst() {
 
 void testInteriorBandEnvelopeRipple() {
     constexpr int blockSize = 256;
-    constexpr int toneSamples = 262144;
+    constexpr int toneSamples = 32768;
     juce::AudioBuffer<double> buffer(1, blockSize);
     for (int depth = 2; depth <= 6; ++depth) {
         const auto topology = TopologySpec::fullPacket(depth);

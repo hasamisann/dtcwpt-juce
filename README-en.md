@@ -198,10 +198,10 @@ Depth-3 octave bands: {3, 3, 2, 1}      // octaveBand(3)
 Invalid band-depth examples:
 
 ```text
-Too few bands:      {1}               // total width is less than 4096
-Incomplete sum:     {1, 2}            // total width is 3072, not 4096
-Dyadic misalignment:{2, 1, 2}         // depth-1 band starts at 1024, not a multiple of 2048
-Overflowing sum:    {2, 2, 2, 2, 2}   // total width exceeds 4096
+Too few bands:       {1}               // total width is less than 4096
+Incomplete sum:      {1, 2}            // total width is 3072, not 4096
+Dyadic misalignment: {2, 1, 2}         // depth-1 band starts at 1024, not a multiple of 2048
+Overflowing sum:     {2, 2, 2, 2, 2}   // total width exceeds 4096
 ```
 
 Construction and editing example:
@@ -433,7 +433,7 @@ The Dual-Tree Complex Wavelet Transform (DT-CWT) [1] mitigates shift variance by
 
 #### Filter Coefficients and Assignment Rule
 
-Filter assignment follows Bayram & Selesnick (2008) [2], Section III and Fig. 6. The root node ($d = 0$) uses the CDF 9/7 biorthogonal pair with a 1-sample delay in the imaginary tree. For subsequent nodes at depth $d \ge 1$, the dual-tree Kingsbury Q-shift pair (with a half-sample delay offset between trees) is assigned only to cells touching the spectrum edges ($c = 0$ at DC or $c = 2^d - 1$ at Nyquist). Interior cells ($0 < c < 2^d - 1$), whose subbands already form an approximate Hilbert pair, are split using the same perfect-reconstruction filter set (`PACKET`) in both trees so analyticity is preserved.
+Filter assignment follows Bayram & Selesnick (2008) [2], Section III and Fig. 6. The root node ($d = 0$) uses the CDF 9/7 biorthogonal pair with a 1-sample delay in the imaginary tree. For subsequent nodes at depth $d \ge 1$, the dual-tree Kingsbury Q-shift pair (with an approximate half-sample delay offset between trees) is assigned only to cells touching the spectrum edges ($c = 0$ at DC or $c = 2^d - 1$ at Nyquist). Interior cells ($0 < c < 2^d - 1$), whose subbands already form an approximate Hilbert pair, are split using the same perfect-reconstruction filter set (`PACKET`) in both trees so analyticity is preserved.
 
 | Target Node (depth $d$, frequency index $c$) | Filter Set (Real / Imaginary) | Analysis Taps (h0 / h1) | Synthesis Taps (g0 / g1) |
 |---|---|---|---|

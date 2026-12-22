@@ -42,16 +42,22 @@ struct BandDescriptor {
                 static_cast<double>(frequencyIndex + 1) / slots};
     }
 
-    constexpr bool isLowestFrequencyBand() const noexcept { return frequencyIndex == 0; }
+    constexpr bool isLowestFrequencyBand() const noexcept { return isValid() && frequencyIndex == 0; }
     constexpr bool isHighestFrequencyBand() const noexcept {
         return isValid() && static_cast<unsigned>(frequencyIndex) + 1u == (1u << depth);
     }
 
     // Only valid bands below kMaxDepth have representable children.
     constexpr BandDescriptor lowerHalf() const noexcept {
+        if (!isValid() || depth >= kMaxDepth) {
+            return {0, 255};
+        }
         return {static_cast<std::uint16_t>(frequencyIndex * 2), static_cast<std::uint8_t>(depth + 1)};
     }
     constexpr BandDescriptor upperHalf() const noexcept {
+        if (!isValid() || depth >= kMaxDepth) {
+            return {0, 255};
+        }
         return {static_cast<std::uint16_t>(frequencyIndex * 2 + 1), static_cast<std::uint8_t>(depth + 1)};
     }
     constexpr bool contains(BandDescriptor other) const noexcept {
