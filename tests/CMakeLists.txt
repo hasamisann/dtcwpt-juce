@@ -52,66 +52,6 @@ target_link_libraries(dtcwpt_core_tests
 )
 add_test(NAME dtcwpt_core_tests COMMAND dtcwpt_core_tests)
 
-juce_add_console_app(dtcwpt_plugin_tests PRODUCT_NAME "DT-CWPT Plugin Specification Tests")
-dtcwpt_configure_console_target(dtcwpt_plugin_tests)
-target_sources(dtcwpt_plugin_tests
-    PRIVATE
-        plugin_main.cpp
-        plugins/RealtimePrimitivesSpecTests.cpp
-        plugins/PluginMathAndPersistenceSpecTests.cpp
-        plugins/MorphProcessorSpecTests.cpp
-        plugins/GateProcessorSpecTests.cpp
-        stubs/MorphAudioProcessorStubs.cpp
-        stubs/GateAudioProcessorStubs.cpp
-        ../sample_plugins/dtcwpt-morph/MorphAudioProcessor.cpp
-        ../sample_plugins/dtcwpt-morph/MorphBandProcessor.cpp
-        ../sample_plugins/common/SpectrumDataBridge.cpp
-        ../sample_plugins/common/DtcwptAudioProcessorBase.cpp
-        ../sample_plugins/dtcwpt-gate/GateAudioProcessor.cpp
-        ../sample_plugins/dtcwpt-gate/GateBandProcessor.cpp
-        ../sample_plugins/dtcwpt-gate/gui/GateGuiFrequencyMapping.cpp
-        util/AllocationTracker.cpp
-        util/SignalLab.cpp
-        util/TopologyFixtures.cpp
-)
-set_source_files_properties(
-    ../sample_plugins/dtcwpt-morph/MorphAudioProcessor.cpp
-    PROPERTIES COMPILE_DEFINITIONS "JucePlugin_Name=\"DT-CWPT Morph\""
-)
-set_source_files_properties(
-    ../sample_plugins/dtcwpt-gate/GateAudioProcessor.cpp
-    PROPERTIES COMPILE_DEFINITIONS "JucePlugin_Name=\"DT-CWPT Gate\""
-)
-target_include_directories(dtcwpt_plugin_tests
-    PRIVATE
-        ../sample_plugins/dtcwpt-morph
-        ../sample_plugins/dtcwpt-morph/gui
-        ../sample_plugins/dtcwpt-gate
-        ../sample_plugins/dtcwpt-gate/gui
-        ../sample_plugins/common
-)
-target_compile_definitions(dtcwpt_plugin_tests
-    PRIVATE
-        JucePlugin_IsSynth=0
-        JucePlugin_WantsMidiInput=0
-        JucePlugin_ProducesMidiOutput=0
-        JucePlugin_IsMidiEffect=0
-)
-target_link_libraries(dtcwpt_plugin_tests
-    PRIVATE
-        dtcwpt
-        juce::juce_core
-        juce::juce_audio_basics
-        juce::juce_audio_processors
-        juce::juce_dsp
-        juce::juce_gui_basics
-        juce::juce_audio_utils
-    PUBLIC
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags
-)
-add_test(NAME dtcwpt_plugin_tests COMMAND dtcwpt_plugin_tests)
-
 juce_add_console_app(dtcwpt_benchmarks PRODUCT_NAME "DT-CWPT Core Benchmarks")
 dtcwpt_configure_console_target(dtcwpt_benchmarks)
 target_sources(dtcwpt_benchmarks
@@ -131,15 +71,13 @@ target_link_libraries(dtcwpt_benchmarks
         juce::juce_recommended_warning_flags
 )
 
-set_tests_properties(dtcwpt_core_tests dtcwpt_plugin_tests PROPERTIES TIMEOUT 600)
+set_tests_properties(dtcwpt_core_tests PROPERTIES TIMEOUT 600)
 
 if(UNIX AND NOT APPLE AND NOT "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "sanitize=[^ ]*(address|thread|memory)")
-    foreach(target dtcwpt_core_tests dtcwpt_plugin_tests)
-        target_compile_definitions(${target} PRIVATE DTCWPT_WRAP_LIBC_ALLOC=1)
-        target_link_options(${target} PRIVATE
-            "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=posix_memalign,--wrap=aligned_alloc"
-        )
-    endforeach()
+    target_compile_definitions(dtcwpt_core_tests PRIVATE DTCWPT_WRAP_LIBC_ALLOC=1)
+    target_link_options(dtcwpt_core_tests PRIVATE
+        "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=posix_memalign,--wrap=aligned_alloc"
+    )
 endif()
 
 message(STATUS "")

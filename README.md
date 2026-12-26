@@ -36,7 +36,7 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 - JUCE: 8.0.18-securityでテスト設定済み（依存モジュールは`juce_core`と`juce_audio_basics`）
 - C++標準: C++20以降（`dtcwpt.h`で`minimumCppStandard: 20`を指定）
-- CMake: 3.22以降（ユニットテストおよびサンプルプラグインのビルド時）
+- CMake: 3.22以降（ユニットテストおよびベンチマークのビルド時）
 - 対応チャンネル数: 1チャンネル以上の任意チャンネル数
 - オーディオバッファ型: `juce::AudioBuffer<double>`
 
@@ -60,8 +60,7 @@ dtcwpt/                              <- JUCEモジュールルート
 ├── dtcwpt_complex_utils.h/.ipp      <- Re/ImとMagnitude/Phaseの相互変換
 ├── dtcwpt_filter_structs.h          <- フィルタ係数ビュー構造体
 └── dtcwpt_filter_coeffs.h           <- constexpr CDF 9/7およびKingsbury Q-shift係数
-sample_plugins/                      <- サンプルJUCEプラグイン（Morph, Gate, common）
-tests/                               <- コア仕様・プラグイン仕様・ベンチマーク（オプション）
+tests/                               <- コア仕様テストおよびベンチマーク（オプション）
 ```
 
 ## 導入方法
@@ -405,11 +404,9 @@ void magPhaseToComplex(const double* mag, const double* phase,
 
 `complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しており、`noexcept`かつメモリ非確保です。
 
-`sample_plugins/`には、`dtcwpt`モジュールを使用する2つのJUCEサンプルプラグイン（`DtcwptMorph`および`DtcwptGate`）と共通基盤（`sample_plugins/common/`）が含まれます。プラグイン状態はチェックサム付きフレーム形式（`stateVersion = 3`）で保存され、`stateVersion = 2`以前の状態データとは互換性がありません。
-
 ## テスト
 
-`tests/`ディレクトリにCMakeベースの仕様テストスイートが含まれており、`dtcwpt_core_tests`（コアDSP仕様）、`dtcwpt_plugin_tests`（サンプルプラグインおよびリアルタイム共通部品仕様）、`dtcwpt_benchmarks`（性能計測専用）の3ターゲットに分かれています。次のコマンドでビルドと実行を行えます。
+`tests/`ディレクトリにCMakeベースの仕様テストスイートが含まれており、`dtcwpt_core_tests`（コアDSP仕様）と`dtcwpt_benchmarks`（性能計測専用）の2ターゲットに分かれています。次のコマンドでビルドと実行を行えます。
 
 ```bash
 cmake -B build -S tests

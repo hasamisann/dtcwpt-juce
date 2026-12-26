@@ -36,7 +36,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 - JUCE: tested against 8.0.18-security (module dependencies: `juce_core` and `juce_audio_basics`)
 - C++ standard: C++20 or later (`minimumCppStandard: 20` in `dtcwpt.h`)
-- CMake: 3.22 or later (for building unit tests and sample plugins)
+- CMake: 3.22 or later (for building unit tests and benchmarks)
 - Supported channel counts: any positive channel count (`channelNum >= 1`)
 - Audio buffer type: `juce::AudioBuffer<double>`
 
@@ -60,8 +60,7 @@ dtcwpt/                              <- JUCE module root
 ├── dtcwpt_complex_utils.h/.ipp      <- Re/Im and Magnitude/Phase conversions
 ├── dtcwpt_filter_structs.h          <- Filter coefficient view structure
 └── dtcwpt_filter_coeffs.h           <- constexpr CDF 9/7 and Kingsbury Q-shift coefficients
-sample_plugins/                      <- Sample JUCE plugins (Morph, Gate, common)
-tests/                               <- Core spec tests, plugin spec tests, and benchmarks (optional)
+tests/                               <- Core spec tests and benchmarks (optional)
 ```
 
 ## Integration
@@ -405,11 +404,9 @@ void magPhaseToComplex(const double* mag, const double* phase,
 
 `complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`) and are `noexcept` and allocation-free.
 
-`sample_plugins/` contains two JUCE sample plugins (`DtcwptMorph` and `DtcwptGate`) built on top of `dtcwpt` and shared utilities under `sample_plugins/common/`. Plugin state is persisted in a checksummed framed format (`stateVersion = 3`) and intentionally does not load state blobs from `stateVersion = 2` or earlier.
-
 ## Testing
 
-A CMake-based specification test suite is provided in `tests/`, separated into `dtcwpt_core_tests` (core DSP specification), `dtcwpt_plugin_tests` (sample plugins and shared real-time primitives), and `dtcwpt_benchmarks` (performance benchmarks). Build and run the test suites with:
+A CMake-based specification test suite is provided in `tests/`, separated into `dtcwpt_core_tests` (core DSP specification) and `dtcwpt_benchmarks` (performance benchmarks). Build and run the test suites with:
 
 ```bash
 cmake -B build -S tests

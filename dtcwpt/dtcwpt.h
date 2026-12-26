@@ -2,6 +2,7 @@
   BEGIN_JUCE_MODULE_DECLARATION
 
   ID:                   dtcwpt
+  version:              0.2.0
   name:                 DT-CWPT Core Library
   description:          Dual-Tree Complex Wavelet Packet Transform for real-time audio processing.
   minimumCppStandard:   20
