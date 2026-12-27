@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -210,6 +211,23 @@ void testAllocationCounterPositiveControls() {
                    "AudioBuffer setSize increments libc allocation count");
             expect(counter.getDeallocationCount() >= 1,
                    "AudioBuffer setSize release increments libc deallocation count");
+        }
+
+        {
+            dtcwpt_test::AllocationCounter counter;
+            void* volatile original = std::malloc(64);
+            void* volatile resized = original;
+            volatile std::size_t unsatisfiableSize = std::numeric_limits<std::size_t>::max() / 2;
+            {
+                dtcwpt_test::AllocationScope scope(counter);
+                resized = std::realloc(original, unsatisfiableSize);
+            }
+            expect(original != nullptr && resized == nullptr, "unsatisfiable realloc returns null");
+            expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(1),
+                         "failed realloc counts as one allocation attempt");
+            expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                         "failed realloc does not count as a deallocation");
+            std::free(original);
         }
     }
 }
@@ -541,7 +559,7 @@ void testStrongExceptionSafetyInvalidArguments() {
                                          SidechainRouting::none, baselineLatency).output;
     const auto impulsePeak = peakIndexAndValue(impulseOutput[0]);
     expectEquals(impulsePeak.index, baselineLatency, "subject still reconstructs after failed prepares");
-    expectWithinAbsoluteError(impulsePeak.value, 1.0, 1.0e-4,
+    expectWithinAbsoluteError(impulsePeak.value, 1.0, 1.0e-10,
                               "subject impulse peak after failed prepares");
 }
 
@@ -1038,6 +1056,36 @@ void testRealtimeAllocationAndNoexcept() {
     }
 }
 
+void testDenormalsDisabledDuringProcessBlock() {
+    juce::FloatVectorOperations::disableDenormalisedNumberSupport(false);
+    expect(!juce::FloatVectorOperations::areDenormalsDisabled(),
+           "denormals are enabled before processBlock");
+
+    bool callbackRan = false;
+    bool disabledInsideCallback = false;
+    dtcwpt::DTCWPTProcessor processor;
+    processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
+        [&](int, double*, double*, std::size_t) {
+            callbackRan = true;
+            disabledInsideCallback = juce::FloatVectorOperations::areDenormalsDisabled();
+        }));
+    processor.prepareToPlay(kSampleRate, kPreparedBlockSize, dtcwpt::Topology::fullPacket(3), 1);
+
+    juce::AudioBuffer<double> buffer(1, kPreparedBlockSize);
+    buffer.clear();
+    processor.processBlock(buffer);
+
+    expect(callbackRan, "band callback ran");
+    expect(disabledInsideCallback, "denormals are disabled while band callbacks run");
+    expect(!juce::FloatVectorOperations::areDenormalsDisabled(),
+           "processBlock restores the caller's denormal mode");
+
+    dtcwpt::DTCWPTProcessor unprepared;
+    unprepared.processBlock(buffer);
+    expect(!juce::FloatVectorOperations::areDenormalsDisabled(),
+           "unprepared processBlock leaves the caller's denormal mode unchanged");
+}
+
 }
 
 class CoreLifecycleAndRealtimeSafetyTests : public juce::UnitTest {
@@ -1074,6 +1122,9 @@ public:
 
         beginTest("Realtime entry points are noexcept and allocation-free");
         testRealtimeAllocationAndNoexcept();
+
+        beginTest("processBlock disables denormal arithmetic for its duration");
+        testDenormalsDisabledDuringProcessBlock();
     }
 };
 

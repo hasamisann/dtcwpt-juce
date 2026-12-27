@@ -82,7 +82,7 @@ void DTCWPTProcessor::prepareToPlay(double sampleRate, int maxBlockSize,
     tailLengthSamples_ = candidate.tailLength;
     maxSamplesPerBand_ = candidate.maxSamplesPerBand;
     streamPos_ = 0;
-    scStreamPos_ = 0;
+    sidechainBankRunning_ = false;
     prepared_ = true;
 
     if (bandProcessor_) {
@@ -115,6 +115,11 @@ void DTCWPTProcessor::processBlock(juce::AudioBuffer<double>& buffer,
 
 void DTCWPTProcessor::processBlockInternal(juce::AudioBuffer<double>& buffer,
                                            const juce::AudioBuffer<double>* sidechain) noexcept {
+    // Denormal values, such as an input decaying toward silence, make each arithmetic operation many
+    // times slower: a 1e-310 input took about ten times longer per block than a normal-range input.
+    // The guard also covers band callbacks and restores the caller's floating-point mode on return.
+    const juce::ScopedNoDenormals noDenormals;
+
     const int numSamples = buffer.getNumSamples();
     if (!prepared_ || numSamples <= 0) {
         return;
@@ -138,16 +143,21 @@ void DTCWPTProcessor::processBlockInternal(juce::AudioBuffer<double>& buffer,
             mainBank_.processChannel(channel, input, chunk);
         }
 
-        if (directSidechain) {
-            if (scStreamPos_ != streamPos_) {
-                sidechainBank_.alignPhaseToStreamPosition(streamPos_);
-            }
+        if (directSidechain && !sidechainBankRunning_) {
+            // Until its first block the sidechain bank holds only silence, so setting its decimation
+            // phase here equals having analysed silence from stream position zero, without the cost.
+            sidechainBank_.alignPhaseToStreamPosition(streamPos_);
+            sidechainBankRunning_ = true;
+        }
+        if (sidechainBankRunning_) {
+            // A block without a usable sidechain is analysed as silence. Freezing the bank instead
+            // would hand the pre-gap signal back to the callback when the sidechain returns.
             for (int channel = 0; channel < channelNum_; ++channel) {
-                const int sourceChannel = std::min(channel, sidechainChannels - 1);
-                const double* input = sidechain->getReadPointer(sourceChannel) + offset;
+                const double* input = directSidechain
+                    ? sidechain->getReadPointer(std::min(channel, sidechainChannels - 1)) + offset
+                    : silenceBuffer_.data();
                 sidechainBank_.processChannel(channel, input, chunk);
             }
-            scStreamPos_ = streamPos_ + static_cast<std::uint64_t>(chunk);
         }
 
         cachedBandData_.inputStartSample = streamPos_;
@@ -211,7 +221,7 @@ void DTCWPTProcessor::reset() noexcept {
     sidechainBank_.reset();
     synthesisBank_.reset();
     streamPos_ = 0;
-    scStreamPos_ = 0;
+    sidechainBankRunning_ = false;
     if (bandProcessor_) {
         bandProcessor_->reset();
     }

@@ -189,6 +189,14 @@ public:
                 && source.minDepth() == 2 && source.maxDepth() == 5 && source == copy;
         });
         expect(validQueries && allocations == 0);
+
+        beginTest("Self move assignment keeps the topology");
+        std::vector<Topology> slots{Topology::fullPacket(3), mixedDepthTopology()};
+        for (std::size_t from = 0, to = 0; to < slots.size(); ++from, ++to) {
+            slots[to] = std::move(slots[from]);
+        }
+        expect(slots[0] == Topology::fullPacket(3), "full packet survives self move assignment");
+        expect(slots[1] == mixedDepthTopology(), "mixed topology survives self move assignment");
     }
 };
 
@@ -203,7 +211,7 @@ class FilterBankPlanTests : public juce::UnitTest {
         const int depth = topology.maxDepth();
         if (plan.nodes.size() + 1 != plan.bands.size() || !std::ranges::equal(plan.bands, topology.bands())
             || plan.leafSubbandDelays.size() != plan.bands.size() || plan.latency != 8 + 13 * ((1 << depth) - 2)
-            || plan.tailLength != plan.latency - 1) {
+            || plan.tailLength != plan.latency) {
             return false;
         }
         std::vector<int> visits(plan.nodes.size(), 0);

@@ -26,7 +26,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 - Arbitrary valid binary tree topologies up to depth 12 (up to 4096 bands for a full packet), including full packet, octave-band, and mixed-depth trees
 - Perfect reconstruction for any valid topology with automatic inter-band delay compensation before band processing
-- Streaming execution independent of host buffer size (work per call scales proportionally with block length; blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
+- Streaming execution independent of host buffer size (blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
 - Per-band and cross-band processing via `BandProcessor` and `makeLambdaProcessor()`
 - In-place Re/Im to Magnitude/Phase conversion utilities that avoid temporary allocations on the audio thread
 - Parallel sidechain analysis synchronized with the main input
@@ -36,6 +36,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 - JUCE: tested against 8.0.18-security (module dependencies: `juce_core` and `juce_audio_basics`)
 - C++ standard: C++20 or later (`minimumCppStandard: 20` in `dtcwpt.h`)
+- Target platforms: 64-bit only (compilation fails where `std::size_t` is narrower than 64 bits)
 - CMake: 3.22 or later (for building unit tests and benchmarks)
 - Supported channel counts: any positive channel count (`channelNum >= 1`)
 - Audio buffer type: `juce::AudioBuffer<double>`
@@ -223,6 +224,10 @@ for (const auto& band : octaves.bands()) {
 
 `BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth` (`1` to `12` for valid bands). Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
 
+#### Topology and Processing Time
+
+The amount of filter computation is not uniform across input samples: with maximum depth $D$, it concentrates on specific sample positions with a period of $2^D$ samples. As a result, when a topology with many nodes, such as a deep full packet, is used for real-time processing with a short block length, a `processBlock()` call may not complete within the duration of its block. Offline processing has no such deadline, so every topology can be used there.
+
 ## Subband Processing and Sidechain
 
 #### Processing Pipeline
@@ -257,7 +262,7 @@ Pass a sidechain buffer alongside the main buffer to the 2-argument `processBloc
 processor.processBlock(mainBuffer, &sidechainBuffer);
 ```
 
-If `sidechain` is `nullptr`, has 0 channels, or has a different sample count from `mainBuffer`, sidechain processing is disabled for that block without throwing. Sidechain channel count is automatically adjusted to match the main input (duplicating the last channel if fewer, truncating if more), and decimation phase is automatically realigned to the main stream after gaps without sidechain input.
+If `sidechain` is `nullptr`, has 0 channels, or has a different sample count from `mainBuffer`, sidechain processing is disabled for that block without throwing. Sidechain channel count is automatically adjusted to match the main input (duplicating the last channel if fewer, truncating if more). A block without a valid sidechain is analyzed as sidechain silence, so when the sidechain returns, its subbands equal those obtained by passing silence throughout the gap. Once a sidechain has been supplied, the sidechain analysis keeps running on blocks without a valid sidechain until `reset()` or `prepareToPlay()` is called.
 
 Inside `BandProcessor::processAllBands()`, check `BandData::hasSidechain` before reading `sidechainBands`:
 
@@ -299,9 +304,9 @@ void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
 - `prepareToPlay()`: Requires a finite positive `sampleRate`, `maxBlockSize > 0`, `channelNum > 0`, and a `topology`. On validation, allocation, or registered `BandProcessor::prepare()` failure, throws without modifying existing prepared state (preserving a registered `BandProcessor`'s own prior state requires that custom `BandProcessor::prepare()` implementations also provide strong exception safety).
-- `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks.
+- `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks. While it runs, `juce::ScopedNoDenormals` disables denormal arithmetic, and `BandProcessor` callbacks are called in that state. The caller's floating-point mode is restored on return.
 - `getLatency()`: Returns the maximum filter-path delay of the topology in samples, independent of host `maxBlockSize`.
-- `getTailLengthSamples()`: Returns the filter-bank tail length in samples.
+- `getTailLengthSamples()`: Returns the filter-bank tail length in samples. The output is zero once more than `getLatency() + getTailLengthSamples()` samples have passed since the last non-zero input sample. This value covers band processing that applies only a linear combination of the real and imaginary parts at the same position in the same band, such as gain or phase rotation. Processing that keeps past samples, or that writes one band's samples into another band, can make the output last longer.
 - `getTopology()`: Returns a const reference to the currently prepared `Topology`.
 - `reset()`: Zero-initializes all streaming state without allocating and calls `BandProcessor::reset()` if registered. Do not call concurrently with audio processing.
 - `setBandProcessor()`: Takes ownership of a `BandProcessor`. If already prepared, calls `prepare()` before committing ownership and then calls `reset()`. Call while audio processing is stopped.
@@ -391,7 +396,7 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers.
+In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers. `makeLambdaProcessor()` throws `std::invalid_argument` when given an empty `BandProcessorFunc`.
 
 #### Complex Conversion Utilities
 

@@ -10,8 +10,12 @@ class DelayBuffer {
 public:
     DelayBuffer() = default;
 
+    // blockSize sizes the ring for the span length expected per call. It is a capacity hint, not a
+    // limit on the spans passed to processInPlace().
     DelayBuffer(int delaySamples, int blockSize);
 
+    // Replaces each sample with the one delaySamples earlier in the stream. Spans of any length are
+    // accepted, and the result does not depend on how the stream is split into spans.
     void processInPlace(std::span<double> samples) noexcept;
 
     void reset() noexcept;

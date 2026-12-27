@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -331,66 +332,177 @@ void testDistinctMainAndSidechainMatchesReference() {
     }
 }
 
-void testDistinctSidechainGapMatchesReference() {
+void testSidechainGapIsAnalysedAsSilence() {
     const auto topology = dtcwpt::Topology::fullPacket(4);
     constexpr int totalSamples = 1200;
     const auto mainSignal = makeDistinctStereo(totalSamples, false);
     const auto sidechainSignal = makeDistinctStereo(totalSamples, true);
     const std::vector<int> preGapLengths{64, 37};
-    const std::vector<int> gapLengths{17, 13, 19, 79};
+    const std::vector<int> gapLengths{17, 13, 19, 80};
     const std::vector<int> resumedLengths{29, 64, 7, 51, 50, 3, 37};
 
-    {
-        const juce::String routeName = "direct";
+    dtcwpt::DTCWPTProcessor processor;
+    auto capture = std::make_unique<SnapshotBandProcessor>();
+    auto* captured = capture.get();
+    processor.setBandProcessor(std::move(capture));
+    processor.prepareToPlay(kSampleRate, 64, topology, 2);
+
+    dtcwpt::DTCWPTProcessor reference;
+    auto referenceCapture = std::make_unique<SnapshotBandProcessor>();
+    auto* referenceCaptured = referenceCapture.get();
+    reference.setBandProcessor(std::move(referenceCapture));
+    reference.prepareToPlay(kSampleRate, 64, topology, 2);
+
+    int cursor = 0;
+    auto processWithSidechainBlock = [&](int length) {
+        auto mainBuffer = makeBuffer(mainSignal, cursor, length);
+        auto sidechainBuffer = makeBuffer(sidechainSignal, cursor, length);
+        processor.processBlock(mainBuffer, &sidechainBuffer);
+        auto referenceBuffer = makeBuffer(sidechainSignal, cursor, length);
+        reference.processBlock(referenceBuffer);
+        cursor += length;
+    };
+    auto processGapBlock = [&](int length) {
+        auto mainBuffer = makeBuffer(mainSignal, cursor, length);
+        processor.processBlock(mainBuffer);
+        juce::AudioBuffer<double> silentBuffer(2, length);
+        silentBuffer.clear();
+        reference.processBlock(silentBuffer);
+        cursor += length;
+    };
+
+    for (int length : preGapLengths) {
+        processWithSidechainBlock(length);
+    }
+    const std::size_t beforeGapCount = captured->snapshots.size();
+    const auto referenceBeforeGapCount = static_cast<std::ptrdiff_t>(referenceCaptured->snapshots.size());
+    int gapSamples = 0;
+    for (int length : gapLengths) {
+        processGapBlock(length);
+        gapSamples += length;
+    }
+    expect(gapSamples % (1 << topology.maxDepth()) != 0,
+           "gap length is not a multiple of the coarsest band stride");
+    const std::size_t afterGapCount = captured->snapshots.size();
+    const auto referenceAfterGapCount = static_cast<std::ptrdiff_t>(referenceCaptured->snapshots.size());
+    expect(afterGapCount > beforeGapCount, "gap main-only callbacks occurred");
+    for (std::size_t index = beforeGapCount; index < afterGapCount; ++index) {
+        expect(!captured->snapshots[index].hasSidechain,
+               "gap callbacks report hasSidechain false");
+    }
+    referenceCaptured->snapshots.erase(referenceCaptured->snapshots.begin() + referenceBeforeGapCount,
+                                       referenceCaptured->snapshots.begin() + referenceAfterGapCount);
+    for (int length : resumedLengths) {
+        processWithSidechainBlock(length);
+    }
+
+    expectSidechainMatchesReferenceMain(captured->snapshots,
+                                        referenceCaptured->snapshots,
+                                        "gap analysed as silence");
+}
+
+double peakSidechainMagnitude(const std::vector<CallbackSnapshot>& snapshots) {
+    double peak = 0.0;
+    for (const auto& snapshot : snapshots) {
+        for (const auto& channel : snapshot.sidechain) {
+            for (const auto& band : channel) {
+                for (double sample : band.re) {
+                    peak = std::max(peak, std::abs(sample));
+                }
+                for (double sample : band.im) {
+                    peak = std::max(peak, std::abs(sample));
+                }
+            }
+        }
+    }
+    return peak;
+}
+
+void testSidechainContentBeforeGapIsAbsentAfterLongGap() {
+    const std::vector<NamedTopology> topologies{
+        {"full packet depth 4", dtcwpt::Topology::fullPacket(4)},
+        {"octave band depth 6", dtcwpt::Topology::octaveBand(6)}
+    };
+    constexpr int loudSamples = 512;
+    constexpr int resumedSamples = 256;
+
+    for (const auto& topology : topologies) {
+        const juce::String label(topology.name);
         dtcwpt::DTCWPTProcessor processor;
         auto capture = std::make_unique<SnapshotBandProcessor>();
         auto* captured = capture.get();
         processor.setBandProcessor(std::move(capture));
-        processor.prepareToPlay(kSampleRate, 64, topology, 2);
+        processor.prepareToPlay(kSampleRate, 64, topology.config, 2);
 
-        dtcwpt::DTCWPTProcessor reference;
-        auto referenceCapture = std::make_unique<SnapshotBandProcessor>();
-        auto* referenceCaptured = referenceCapture.get();
-        reference.setBandProcessor(std::move(referenceCapture));
-        reference.prepareToPlay(kSampleRate, 64, topology, 2);
+        const int gapSamples = processor.getLatency() + processor.getTailLengthSamples() + 38;
+        const int totalSamples = loudSamples + gapSamples + resumedSamples;
+        const auto mainSignal = makeDistinctStereo(totalSamples, false);
+        const auto sidechainSignal = makeDistinctStereo(totalSamples, true);
 
         int cursor = 0;
-        auto processWithSidechainBlock = [&](int start, int length) {
-            auto mainBuffer = makeBuffer(mainSignal, start, length);
-            auto sidechainBuffer = makeBuffer(sidechainSignal, start, length);
+        while (cursor < loudSamples) {
+            auto mainBuffer = makeBuffer(mainSignal, cursor, 64);
+            auto sidechainBuffer = makeBuffer(sidechainSignal, cursor, 64);
             processor.processBlock(mainBuffer, &sidechainBuffer);
-            auto referenceBuffer = makeBuffer(sidechainSignal, start, length);
-            reference.processBlock(referenceBuffer);
-            cursor += length;
-        };
-        auto processMainOnlyBlock = [&](int start, int length) {
-            auto mainBuffer = makeBuffer(mainSignal, start, length);
+            cursor += 64;
+        }
+        expect(peakSidechainMagnitude(captured->snapshots) > 0.1,
+               label + ": sidechain bands carry signal before the gap");
+
+        const int gapEnd = cursor + gapSamples;
+        while (cursor < gapEnd) {
+            const int length = std::min(61, gapEnd - cursor);
+            auto mainBuffer = makeBuffer(mainSignal, cursor, length);
             processor.processBlock(mainBuffer);
             cursor += length;
-        };
-
-        for (int length : preGapLengths) {
-            processWithSidechainBlock(cursor, length);
-        }
-        const std::size_t beforeGapCount = captured->snapshots.size();
-        for (int length : gapLengths) {
-            processMainOnlyBlock(cursor, length);
-        }
-        const std::size_t afterGapCount = captured->snapshots.size();
-        expect(afterGapCount > beforeGapCount,
-               routeName + ": gap main-only callbacks occurred");
-        for (std::size_t index = beforeGapCount; index < afterGapCount; ++index) {
-            expect(!captured->snapshots[index].hasSidechain,
-                   routeName + ": gap callbacks report hasSidechain false");
-        }
-        for (int length : resumedLengths) {
-            processWithSidechainBlock(cursor, length);
         }
 
-        expectSidechainMatchesReferenceMain(captured->snapshots,
-                                            referenceCaptured->snapshots,
-                                            routeName + " gap resumption");
+        captured->snapshots.clear();
+        const int resumedEnd = cursor + resumedSamples;
+        while (cursor < resumedEnd) {
+            auto mainBuffer = makeBuffer(mainSignal, cursor, 64);
+            juce::AudioBuffer<double> silentSidechain(2, 64);
+            silentSidechain.clear();
+            processor.processBlock(mainBuffer, &silentSidechain);
+            cursor += 64;
+        }
+        expect(!captured->snapshots.empty(), label + ": resumed callbacks occurred");
+        for (const auto& snapshot : captured->snapshots) {
+            expect(snapshot.hasSidechain, label + ": resumed callbacks report hasSidechain true");
+        }
+        expectEquals(peakSidechainMagnitude(captured->snapshots), 0.0,
+                     label + ": silent sidechain after a long gap yields silent sidechain bands");
     }
+}
+
+void testFirstSidechainBlockAtUnalignedStreamPosition() {
+    const auto topology = dtcwpt::Topology::fullPacket(4);
+    const auto left = seededWhiteNoise(1024, 1601U);
+    const auto right = seededWhiteNoise(1024, 1602U);
+    MultiChannelSignal signal{left, right};
+
+    dtcwpt::DTCWPTProcessor processor;
+    auto capture = std::make_unique<SnapshotBandProcessor>();
+    auto* captured = capture.get();
+    processor.setBandProcessor(std::move(capture));
+    processor.prepareToPlay(kSampleRate, 128, topology, 2);
+
+    int cursor = 0;
+    auto processLengths = [&](const std::vector<int>& lengths, bool withSidechain) {
+        for (int length : lengths) {
+            auto mainBuffer = makeBuffer(signal, cursor, length);
+            auto sidechainBuffer = makeBuffer(signal, cursor, length);
+            processor.processBlock(mainBuffer, withSidechain ? &sidechainBuffer : nullptr);
+            cursor += length;
+        }
+    };
+
+    processLengths({4, 4, 5}, false);
+    processLengths({128, 128}, true);
+    captured->snapshots.clear();
+    processLengths({64}, true);
+    expectIdenticalMainAndSidechain(captured->snapshots,
+                                    "sidechain first supplied at an unaligned stream position");
 }
 
 void testGapResynchronization() {
@@ -664,8 +776,14 @@ public:
         beginTest("Distinct main and sidechain bands match independent reference");
         testDistinctMainAndSidechainMatchesReference();
 
-        beginTest("Distinct sidechain gap resumption matches independent reference");
-        testDistinctSidechainGapMatchesReference();
+        beginTest("Sidechain gap is analysed as silence");
+        testSidechainGapIsAnalysedAsSilence();
+
+        beginTest("Sidechain content from before a gap is absent after a long gap");
+        testSidechainContentBeforeGapIsAbsentAfterLongGap();
+
+        beginTest("First sidechain block at an unaligned stream position is phase aligned");
+        testFirstSidechainBlockAtUnalignedStreamPosition();
 
         beginTest("Sidechain gap resynchronization preserves counts and phase alignment");
         testGapResynchronization();

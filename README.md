@@ -26,7 +26,7 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 - 最大深度12（フルパケット時最大4096バンド）までの任意の有効な二分木トポロジー（フルパケット、オクターブ帯域分割、混合深度）
 - 任意の有効トポロジーに対する完全再構成と、バンド処理前の自動バンド間遅延補償
-- ホストバッファサイズに依存しないストリーミング処理（処理量は渡したブロック長に比例して均等配分され、`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割）
+- ホストバッファサイズに依存しないストリーミング処理（`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割）
 - `BandProcessor`インターフェースおよび`makeLambdaProcessor()`による帯域単位・クロスバンド処理
 - オーディオスレッドでの一時バッファ確保を避けるインプレース対応のRe/Im⇔Magnitude/Phase変換
 - メイン入力と並列に解析するサイドチェーン入力サポート
@@ -36,6 +36,7 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 - JUCE: 8.0.18-securityでテスト設定済み（依存モジュールは`juce_core`と`juce_audio_basics`）
 - C++標準: C++20以降（`dtcwpt.h`で`minimumCppStandard: 20`を指定）
+- 対象環境: 64ビット環境（`std::size_t`が64ビット未満の環境ではコンパイルエラーになります）
 - CMake: 3.22以降（ユニットテストおよびベンチマークのビルド時）
 - 対応チャンネル数: 1チャンネル以上の任意チャンネル数
 - オーディオバッファ型: `juce::AudioBuffer<double>`
@@ -223,6 +224,10 @@ for (const auto& band : octaves.bands()) {
 
 `BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`（`1`〜`12`）を持つ軽量な値型です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
 
+#### トポロジーと処理時間
+
+フィルタ演算の量は入力サンプルごとに均等ではなく、最大深度を$D$とすると$2^D$サンプルの周期で特定のサンプル位置に集中します。そのため、深いフルパケットのようにノード数が多いトポロジーをブロック長の短いリアルタイム処理に使うと、`processBlock()`の呼び出しがブロック長に相当する時間内に完了しない場合があります。オフライン処理には処理時間の期限がないため、どのトポロジーも使用できます。
+
 ## サブバンド処理とサイドチェーン
 
 #### 処理パイプライン
@@ -257,7 +262,7 @@ for (const auto& band : octaves.bands()) {
 processor.processBlock(mainBuffer, &sidechainBuffer);
 ```
 
-`sidechain`が`nullptr`、チャンネル数0、またはサンプル数がメインと不一致の場合は、例外を送出せずそのブロックのサイドチェーンを無効として処理します。サイドチェーンのチャンネル数はメイン入力に合わせて自動調整（不足時は末尾チャンネルを複製、超過時は切り捨て）され、サイドチェーン未入力の区間を挟んだあともデシメーション位相がメインストリームへ自動で整合されます。
+`sidechain`が`nullptr`、チャンネル数0、またはサンプル数がメインと不一致の場合は、例外を送出せずそのブロックのサイドチェーンを無効として処理します。サイドチェーンのチャンネル数はメイン入力に合わせて自動調整（不足時は末尾チャンネルを複製、超過時は切り捨て）されます。サイドチェーンが無効なブロックは、サイドチェーンに無音が入力されたものとして解析されます。そのため、サイドチェーンの入力が再開したあとのサブバンドは、途切れていた区間に無音を渡し続けた場合と同じ値になります。サイドチェーンを一度渡すと、`reset()`または`prepareToPlay()`を呼ぶまで、サイドチェーンが無効なブロックでもサイドチェーン側の解析が実行されます。
 
 `BandProcessor::processAllBands()`内では`BandData::hasSidechain`を確認して`sidechainBands`を参照します。
 
@@ -299,9 +304,9 @@ void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
 - `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します（登録済み`BandProcessor`自身の既存状態まで保持するには、ユーザ側の`BandProcessor::prepare()`実装も強い例外安全を満たす必要があります）。
-- `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。
+- `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。実行中は`juce::ScopedNoDenormals`で非正規化数の演算を無効にし、`BandProcessor`のコールバックもこの状態で呼び出します。戻るときに呼び出し元の浮動小数点モードを復元します。
 - `getLatency()`: トポロジーの最大フィルタ経路遅延をサンプル数で返します。ホストの`maxBlockSize`には依存しません。
-- `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。
+- `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。入力の最後の非ゼロサンプルから`getLatency() + getTailLengthSamples()`サンプルを過ぎると、出力は0になります。この値は、各バンドのサンプルに、同じバンドの同じ位置にある実部と虚部の線形結合（ゲインや位相回転）だけを適用する処理を対象としています。過去のサンプルを保持する処理や、別のバンドのサンプルを書き込む処理では、出力がこの長さを超えて続くことがあります。
 - `getTopology()`: 現在の準備済み`Topology`への参照を返します。
 - `reset()`: 確保を行わずに全ストリーム状態をゼロ初期化し、登録済み`BandProcessor::reset()`も呼びます。オーディオ処理と並行に呼ばないでください。
 - `setBandProcessor()`: `BandProcessor`の所有権を取得します。準備完了済みであればコミット前に`prepare()`を呼び、成功後に差し替えて`reset()`を呼びます。オーディオ停止中に呼んでください。
@@ -391,7 +396,7 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^minDepth)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。
+`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^minDepth)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。`makeLambdaProcessor()`は、空の`BandProcessorFunc`を渡すと`std::invalid_argument`を送出します。
 
 #### 複素変換ユーティリティ
 
