@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -210,6 +211,23 @@ void testAllocationCounterPositiveControls() {
                    "AudioBuffer setSize increments libc allocation count");
             expect(counter.getDeallocationCount() >= 1,
                    "AudioBuffer setSize release increments libc deallocation count");
+        }
+
+        {
+            dtcwpt_test::AllocationCounter counter;
+            void* volatile original = std::malloc(64);
+            void* volatile resized = original;
+            volatile std::size_t unsatisfiableSize = std::numeric_limits<std::size_t>::max() / 2;
+            {
+                dtcwpt_test::AllocationScope scope(counter);
+                resized = std::realloc(original, unsatisfiableSize);
+            }
+            expect(original != nullptr && resized == nullptr, "unsatisfiable realloc returns null");
+            expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(1),
+                         "failed realloc counts as one allocation attempt");
+            expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                         "failed realloc does not count as a deallocation");
+            std::free(original);
         }
     }
 }

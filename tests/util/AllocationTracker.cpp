@@ -47,15 +47,15 @@ extern "C" void* __wrap_calloc(std::size_t count, std::size_t size) {
 }
 
 extern "C" void* __wrap_realloc(void* pointer, std::size_t size) {
-    if (size == 0 && pointer != nullptr) {
-        ++deallocationCount;
-    } else {
+    const bool releasesOnly = size == 0 && pointer != nullptr;
+    if (!releasesOnly) {
         ++allocationCount;
-        if (pointer != nullptr) {
-            ++deallocationCount;
-        }
     }
-    return __real_realloc(pointer, size);
+    void* const result = __real_realloc(pointer, size);
+    if (pointer != nullptr && (releasesOnly || result != nullptr)) {
+        ++deallocationCount;
+    }
+    return result;
 }
 
 extern "C" void __wrap_free(void* pointer) {
