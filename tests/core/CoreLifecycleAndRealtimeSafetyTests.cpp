@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -257,6 +258,42 @@ void testAllocationCounterPositiveControls() {
                          "failed realloc does not count as a deallocation");
             std::free(original);
         }
+
+#if defined(DTCWPT_WRAP_LIBC_ALLOC)
+        {
+            dtcwpt_test::AllocationCounter counter;
+            void* volatile memory = nullptr;
+            volatile std::size_t alignmentThatIsNotAPowerOfTwo = 3 * sizeof(void*);
+            volatile int status = 0;
+            {
+                dtcwpt_test::AllocationScope scope(counter);
+                void* rejected = nullptr;
+                status = posix_memalign(&rejected, alignmentThatIsNotAPowerOfTwo, 64);
+                memory = rejected;
+            }
+            expect(status == EINVAL && memory == nullptr, "posix_memalign rejects an alignment that is not a power of two");
+            expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(1),
+                         "failed posix_memalign counts as one allocation attempt");
+            expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                         "failed posix_memalign does not count as a deallocation");
+        }
+
+        {
+            dtcwpt_test::AllocationCounter counter;
+            void* volatile memory = nullptr;
+            volatile std::size_t alignment = 64;
+            volatile std::size_t unsatisfiableSize = std::numeric_limits<std::size_t>::max() / 2 + 1;
+            {
+                dtcwpt_test::AllocationScope scope(counter);
+                memory = std::aligned_alloc(alignment, unsatisfiableSize);
+            }
+            expect(memory == nullptr, "unsatisfiable aligned_alloc returns null");
+            expectEquals(counter.getAllocationCount(), static_cast<std::size_t>(1),
+                         "failed aligned_alloc counts as one allocation attempt");
+            expectEquals(counter.getDeallocationCount(), static_cast<std::size_t>(0),
+                         "failed aligned_alloc does not count as a deallocation");
+        }
+#endif
     }
 }
 
