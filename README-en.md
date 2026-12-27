@@ -26,7 +26,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 - Arbitrary valid binary tree topologies up to depth 12 (up to 4096 bands for a full packet), including full packet, octave-band, and mixed-depth trees
 - Perfect reconstruction for any valid topology with automatic inter-band delay compensation before band processing
-- Streaming execution independent of host buffer size (work per call scales proportionally with block length; blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
+- Streaming execution independent of host buffer size (blocks exceeding `maxBlockSize` are split internally into chunks of at most `maxBlockSize`)
 - Per-band and cross-band processing via `BandProcessor` and `makeLambdaProcessor()`
 - In-place Re/Im to Magnitude/Phase conversion utilities that avoid temporary allocations on the audio thread
 - Parallel sidechain analysis synchronized with the main input
@@ -223,6 +223,10 @@ for (const auto& band : octaves.bands()) {
 #### Band Descriptors
 
 `BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth` (`1` to `12` for valid bands). Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
+
+#### Topology and Processing Time
+
+The amount of filter computation is not uniform across input samples: with maximum depth $D$, it concentrates on specific sample positions with a period of $2^D$ samples. As a result, when a topology with many nodes, such as a deep full packet, is used for real-time processing with a short block length, a `processBlock()` call may not complete within the duration of its block. Offline processing has no such deadline, so every topology can be used there.
 
 ## Subband Processing and Sidechain
 

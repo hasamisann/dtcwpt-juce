@@ -26,7 +26,7 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 - 最大深度12（フルパケット時最大4096バンド）までの任意の有効な二分木トポロジー（フルパケット、オクターブ帯域分割、混合深度）
 - 任意の有効トポロジーに対する完全再構成と、バンド処理前の自動バンド間遅延補償
-- ホストバッファサイズに依存しないストリーミング処理（処理量は渡したブロック長に比例して均等配分され、`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割）
+- ホストバッファサイズに依存しないストリーミング処理（`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割）
 - `BandProcessor`インターフェースおよび`makeLambdaProcessor()`による帯域単位・クロスバンド処理
 - オーディオスレッドでの一時バッファ確保を避けるインプレース対応のRe/Im⇔Magnitude/Phase変換
 - メイン入力と並列に解析するサイドチェーン入力サポート
@@ -223,6 +223,10 @@ for (const auto& band : octaves.bands()) {
 #### バンド記述子（BandDescriptor）
 
 `BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`（`1`〜`12`）を持つ軽量な値型です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
+
+#### トポロジーと処理時間
+
+フィルタ演算の量は入力サンプルごとに均等ではなく、最大深度を$D$とすると$2^D$サンプルの周期で特定のサンプル位置に集中します。そのため、深いフルパケットのようにノード数が多いトポロジーをブロック長の短いリアルタイム処理に使うと、`processBlock()`の呼び出しがブロック長に相当する時間内に完了しない場合があります。オフライン処理には処理時間の期限がないため、どのトポロジーも使用できます。
 
 ## サブバンド処理とサイドチェーン
 
