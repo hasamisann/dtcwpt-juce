@@ -1,7 +1,8 @@
 #pragma once
 
-#include <dtcwpt/dtcwpt_band_processor.h>
+#include <dtcwpt/dtcwpt_topology.h>
 
+#include <span>
 #include <string>
 #include <vector>
 
@@ -12,11 +13,6 @@ using TopologySpec = dtcwpt::Topology;
 struct NamedTopology {
     std::string name;
     TopologySpec config;
-};
-
-struct BandMetadataBinding {
-    std::vector<dtcwpt::BandDescriptor> descriptors;
-    void bind(dtcwpt::BandData& data, std::vector<dtcwpt::BandDescriptor> bands);
 };
 
 TopologySpec mixedDepthTopology();

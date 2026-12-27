@@ -2,14 +2,8 @@
 
 #include <random>
 #include <stdexcept>
-#include <utility>
 
 namespace dtcwpt_test {
-
-void BandMetadataBinding::bind(dtcwpt::BandData& data, std::vector<dtcwpt::BandDescriptor> bands) {
-    descriptors = std::move(bands);
-    data.descriptors = descriptors;
-}
 
 TopologySpec mixedDepthTopology() {
     return TopologySpec::fromBandDepths({4, 4, 3, 2, 3, 4, 5, 5, 2});
