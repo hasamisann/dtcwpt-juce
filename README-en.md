@@ -299,7 +299,7 @@ void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 ```
 
 - `prepareToPlay()`: Requires a finite positive `sampleRate`, `maxBlockSize > 0`, `channelNum > 0`, and a `topology`. On validation, allocation, or registered `BandProcessor::prepare()` failure, throws without modifying existing prepared state (preserving a registered `BandProcessor`'s own prior state requires that custom `BandProcessor::prepare()` implementations also provide strong exception safety).
-- `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks.
+- `processBlock()`: Streams arbitrary block lengths. Blocks larger than `maxBlockSize` are chunked internally into slices of at most `maxBlockSize`. Passing a non-null `sidechain` with at least 1 channel and the same sample count as `buffer` to the 2-argument overload processes main and sidechain chunks synchronously even for oversized blocks. While it runs, `juce::ScopedNoDenormals` disables denormal arithmetic, and `BandProcessor` callbacks are called in that state. The caller's floating-point mode is restored on return.
 - `getLatency()`: Returns the maximum filter-path delay of the topology in samples, independent of host `maxBlockSize`.
 - `getTailLengthSamples()`: Returns the filter-bank tail length in samples.
 - `getTopology()`: Returns a const reference to the currently prepared `Topology`.

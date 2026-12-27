@@ -1038,6 +1038,36 @@ void testRealtimeAllocationAndNoexcept() {
     }
 }
 
+void testDenormalsDisabledDuringProcessBlock() {
+    juce::FloatVectorOperations::disableDenormalisedNumberSupport(false);
+    expect(!juce::FloatVectorOperations::areDenormalsDisabled(),
+           "denormals are enabled before processBlock");
+
+    bool callbackRan = false;
+    bool disabledInsideCallback = false;
+    dtcwpt::DTCWPTProcessor processor;
+    processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
+        [&](int, double*, double*, std::size_t) {
+            callbackRan = true;
+            disabledInsideCallback = juce::FloatVectorOperations::areDenormalsDisabled();
+        }));
+    processor.prepareToPlay(kSampleRate, kPreparedBlockSize, dtcwpt::Topology::fullPacket(3), 1);
+
+    juce::AudioBuffer<double> buffer(1, kPreparedBlockSize);
+    buffer.clear();
+    processor.processBlock(buffer);
+
+    expect(callbackRan, "band callback ran");
+    expect(disabledInsideCallback, "denormals are disabled while band callbacks run");
+    expect(!juce::FloatVectorOperations::areDenormalsDisabled(),
+           "processBlock restores the caller's denormal mode");
+
+    dtcwpt::DTCWPTProcessor unprepared;
+    unprepared.processBlock(buffer);
+    expect(!juce::FloatVectorOperations::areDenormalsDisabled(),
+           "unprepared processBlock leaves the caller's denormal mode unchanged");
+}
+
 }
 
 class CoreLifecycleAndRealtimeSafetyTests : public juce::UnitTest {
@@ -1074,6 +1104,9 @@ public:
 
         beginTest("Realtime entry points are noexcept and allocation-free");
         testRealtimeAllocationAndNoexcept();
+
+        beginTest("processBlock disables denormal arithmetic for its duration");
+        testDenormalsDisabledDuringProcessBlock();
     }
 };
 
