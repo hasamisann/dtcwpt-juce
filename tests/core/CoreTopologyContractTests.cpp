@@ -189,6 +189,14 @@ public:
                 && source.minDepth() == 2 && source.maxDepth() == 5 && source == copy;
         });
         expect(validQueries && allocations == 0);
+
+        beginTest("Self move assignment keeps the topology");
+        std::vector<Topology> slots{Topology::fullPacket(3), mixedDepthTopology()};
+        for (std::size_t from = 0, to = 0; to < slots.size(); ++from, ++to) {
+            slots[to] = std::move(slots[from]);
+        }
+        expect(slots[0] == Topology::fullPacket(3), "full packet survives self move assignment");
+        expect(slots[1] == mixedDepthTopology(), "mixed topology survives self move assignment");
     }
 };
 

@@ -84,8 +84,12 @@ public:
         other.refinedBands_.clear();
     }
     Topology& operator=(Topology&& other) noexcept {
-        refinedBands_ = std::move(other.refinedBands_);
-        other.refinedBands_.clear();
+        // Clearing the source would also clear the destination when both are the same object, and an
+        // empty band list stands for the default two-band topology.
+        if (this != &other) {
+            refinedBands_ = std::move(other.refinedBands_);
+            other.refinedBands_.clear();
+        }
         return *this;
     }
 
