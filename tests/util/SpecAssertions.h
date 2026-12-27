@@ -6,13 +6,35 @@
 
 namespace dtcwpt_test {
 
-inline juce::UnitTest*& activeUnitTest() {
+namespace detail {
+
+inline juce::UnitTest*& activeUnitTestSlot() {
     thread_local juce::UnitTest* test = nullptr;
     return test;
 }
 
+}
+
+class ScopedActiveUnitTest {
+public:
+    explicit ScopedActiveUnitTest(juce::UnitTest& test) noexcept
+        : previous_(detail::activeUnitTestSlot()) {
+        detail::activeUnitTestSlot() = &test;
+    }
+
+    ~ScopedActiveUnitTest() {
+        detail::activeUnitTestSlot() = previous_;
+    }
+
+    ScopedActiveUnitTest(const ScopedActiveUnitTest&) = delete;
+    ScopedActiveUnitTest& operator=(const ScopedActiveUnitTest&) = delete;
+
+private:
+    juce::UnitTest* const previous_;
+};
+
 inline juce::UnitTest* requireActiveUnitTest() {
-    juce::UnitTest* test = activeUnitTest();
+    juce::UnitTest* test = detail::activeUnitTestSlot();
     if (test == nullptr) {
         std::abort();
     }

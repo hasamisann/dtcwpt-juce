@@ -611,6 +611,28 @@ void testLatencyValuesAndInvariance() {
 
 }
 
+class InertUnitTest : public juce::UnitTest {
+public:
+    InertUnitTest()
+        : juce::UnitTest("InertUnitTest") {
+    }
+
+    void runTest() override {
+    }
+};
+
+void testScopedActiveUnitTestRestoresPreviousTest(juce::UnitTest& outerTest) {
+    InertUnitTest innerTest;
+    juce::UnitTest* activeInsideScope = nullptr;
+    {
+        const dtcwpt_test::ScopedActiveUnitTest innerScope(innerTest);
+        activeInsideScope = requireActiveUnitTest();
+    }
+    juce::UnitTest* const activeAfterScope = requireActiveUnitTest();
+    outerTest.expect(activeInsideScope == &innerTest, "the scoped test is active inside the scope");
+    outerTest.expect(activeAfterScope == &outerTest, "the previous test is active again after the scope");
+}
+
 }
 
 class CoreReconstructionAndLatencyTests : public juce::UnitTest {
@@ -620,7 +642,10 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
+        beginTest("ScopedActiveUnitTest routes the free assertions to its test and restores the previous test");
+        testScopedActiveUnitTestRestoresPreviousTest(*this);
+
         beginTest("SignalLab error metrics reject NaN, Inf, empty and mismatched inputs");
         testSignalLabErrorMetrics();
 

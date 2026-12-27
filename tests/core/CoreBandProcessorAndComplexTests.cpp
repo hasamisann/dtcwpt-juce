@@ -717,7 +717,7 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
         beginTest("BandData band ordering matches ascending frequency");
         testFrequencyOrderRoutesBands();
 

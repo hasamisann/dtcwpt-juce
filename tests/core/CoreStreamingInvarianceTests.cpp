@@ -553,7 +553,7 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
         beginTest("Output is sample-for-sample invariant to host block partitioning");
         testBlockPartitionInvariance();
 

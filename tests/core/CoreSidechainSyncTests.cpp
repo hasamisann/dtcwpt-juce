@@ -985,7 +985,7 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
         beginTest("Direct sidechain keeps identical stereo main and sidechain bands");
         testDirectSidechainParityAcrossTopologiesAndPatterns();
 

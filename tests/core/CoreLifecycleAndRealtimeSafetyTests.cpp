@@ -1244,7 +1244,7 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
         beginTest("AllocationCounter positive controls track new, aligned new and libc allocations");
         testAllocationCounterPositiveControls();
 

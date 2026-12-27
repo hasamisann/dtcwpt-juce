@@ -588,7 +588,7 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
         beginTest("Each band responds most strongly to its own center outside adjacent centers");
         testCenterResponses();
 
