@@ -18,7 +18,11 @@ const filters::FilterCoefficients& filterCoefficientsFor(const PlanNode& node, b
 
 namespace {
 
-// computeTreePathMetrics handles per-branch delays while these checks guard the symmetric filter-pair invariant.
+// computeDerivedMetrics takes each band's compensation delay from the real tree's path delay alone and divides
+// it by the band's decimation factor 2^depth. These equalities make that exact for both trees: with equal
+// low-pass and high-pass delays, equal delays in both trees, and one delay d shared by every filter set below
+// the root, a band at depth D has the path delay d_root + d * (2^D - 2), so its distance to the latency
+// d_root + d * (2^Dmax - 2) is d * (2^Dmax - 2^D), a multiple of 2^D.
 static_assert(filters::CDF_RE.d0 == filters::CDF_IM.d0 && filters::CDF_RE.d0 == filters::CDF_RE.d1
               && filters::CDF_IM.d0 == filters::CDF_IM.d1);
 static_assert(filters::QSHIFT14_RE.d0 == filters::QSHIFT14_IM.d0 && filters::QSHIFT14_RE.d0 == filters::QSHIFT14_RE.d1
@@ -112,6 +116,7 @@ void computeDerivedMetrics(FilterBankPlan& plan) {
     plan.leafSubbandDelays.resize(numBands);
     for (std::size_t band = 0; band < numBands; ++band) {
         const int rateFactor = bands[band].stride();
+        // The static_asserts on the filter delays above make this division exact and valid for both trees.
         plan.leafSubbandDelays[band] = (plan.latency - realMetrics.pathDelays[band]) / rateFactor;
     }
 
