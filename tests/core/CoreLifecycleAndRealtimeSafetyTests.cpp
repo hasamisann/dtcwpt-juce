@@ -22,6 +22,8 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -290,6 +292,90 @@ void testUnpreparedProcessorSafety() {
     expectWithinAbsoluteError(main.getSample(0, 0), 0.25, 0.0, "unprepared process leaves buffer untouched");
     expectWithinAbsoluteError(main.getSample(1, 31), 0.25 + 0.01 * 31.0, 0.0,
                               "unprepared process leaves second channel untouched");
+}
+
+void testZeroDelayBufferHoldsNoRing() {
+    using dtcwpt::detail::DelayBuffer;
+
+    for (int blockSize : {1, 64, 4096}) {
+        std::optional<DelayBuffer> delay;
+        const std::size_t allocations = countAllocationsDuring([&] {
+            delay.emplace(0, blockSize);
+        });
+        expectEquals(allocations, static_cast<std::size_t>(0),
+                     "constructing a zero-sample delay performs zero heap allocations");
+
+        const auto input = seededWhiteNoise(300, 6101U);
+        auto samples = input;
+        std::size_t cursor = 0;
+        for (std::size_t length : {std::size_t{16}, std::size_t{1}, std::size_t{130}, std::size_t{53}}) {
+            delay->processInPlace(std::span<double>(samples).subspan(cursor, length));
+            cursor += length;
+        }
+        delay->reset();
+        DelayBuffer moved(std::move(*delay));
+        moved.processInPlace(std::span<double>(samples).subspan(cursor, 60));
+        cursor += 60;
+        *delay = std::move(moved);
+        delay->processInPlace(std::span<double>(samples).subspan(cursor));
+        expect(samples == input,
+               "a zero-sample delay passes spans through unchanged across reset and moves");
+    }
+
+    {
+        std::optional<DelayBuffer> delay;
+        const std::size_t allocations = countAllocationsDuring([&] {
+            delay.emplace(1, 64);
+        });
+        expect(allocations >= 1, "constructing a one-sample delay allocates its ring");
+        std::vector<double> samples{1.0, 2.0, 3.0};
+        delay->processInPlace(samples);
+        expect(samples == std::vector<double>{0.0, 1.0, 2.0},
+               "a one-sample delay still delays by one sample");
+    }
+
+    for (int invalidSize : {0, -1}) {
+        bool rejected = false;
+        try {
+            DelayBuffer invalid(0, invalidSize);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected, "a zero-sample delay rejects a non-positive block size");
+    }
+
+    bool rejectedNegativeDelay = false;
+    try {
+        DelayBuffer invalid(-1, 64);
+    } catch (const std::invalid_argument&) {
+        rejectedNegativeDelay = true;
+    }
+    expect(rejectedNegativeDelay, "a negative delay is rejected");
+}
+
+void testAnalysisBankAllocatesDelayRingsOnlyForDelayedBands() {
+    constexpr int blockSize = 64;
+    constexpr int numChannels = 2;
+    const auto zeroDelayPlan = dtcwpt::detail::compileFilterBankPlan(TopologySpec::fullPacket(4));
+    expect(!zeroDelayPlan.leafSubbandDelays.empty()
+               && std::all_of(zeroDelayPlan.leafSubbandDelays.begin(), zeroDelayPlan.leafSubbandDelays.end(),
+                              [](int delay) { return delay == 0; }),
+           "every band of a full packet has a zero subband delay");
+    auto delayedPlan = zeroDelayPlan;
+    std::fill(delayedPlan.leafSubbandDelays.begin(), delayedPlan.leafSubbandDelays.end(), 1);
+
+    dtcwpt::detail::DualTreeAnalysisBank zeroDelayBank;
+    const std::size_t zeroDelayAllocations = countAllocationsDuring([&] {
+        zeroDelayBank.prepare(zeroDelayPlan, blockSize, numChannels);
+    });
+    dtcwpt::detail::DualTreeAnalysisBank delayedBank;
+    const std::size_t delayedAllocations = countAllocationsDuring([&] {
+        delayedBank.prepare(delayedPlan, blockSize, numChannels);
+    });
+
+    const std::size_t delayLines = 2 * zeroDelayPlan.bands.size() * static_cast<std::size_t>(numChannels);
+    expectEquals(delayedAllocations - zeroDelayAllocations, delayLines,
+                 "a full packet analysis bank allocates one block fewer per delay line than a delayed plan");
 }
 
 void testResetContract() {
@@ -1127,6 +1213,12 @@ public:
 
         beginTest("Unprepared processor calls are safe");
         testUnpreparedProcessorSafety();
+
+        beginTest("Zero-sample DelayBuffer holds no ring and passes samples through");
+        testZeroDelayBufferHoldsNoRing();
+
+        beginTest("Analysis bank allocates delay rings only for bands with a non-zero delay");
+        testAnalysisBankAllocatesDelayRingsOnlyForDelayedBands();
 
         beginTest("reset clears stream state without allocation and restarts fresh");
         testResetContract();

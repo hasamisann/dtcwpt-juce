@@ -11,6 +11,8 @@ DelayBuffer::DelayBuffer(int delaySamples, int blockSize)
     : delay_(delaySamples) {
     if (delaySamples < 0 || blockSize <= 0)
         throw std::invalid_argument("Delay must be non-negative and block size positive");
+    if (delaySamples == 0)
+        return;
 
     const size_t minimumSize = static_cast<size_t>(blockSize) * 2
                              + static_cast<size_t>(delaySamples);
