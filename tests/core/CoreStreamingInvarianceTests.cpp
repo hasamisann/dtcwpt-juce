@@ -3,6 +3,7 @@
 #include "../util/TopologyFixtures.h"
 
 #include <dtcwpt/dtcwpt_band_processor.h>
+#include <dtcwpt/dtcwpt_delay_buffer.h>
 #include <dtcwpt/dtcwpt_processor.h>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -10,9 +11,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -414,6 +417,52 @@ void testBandProcessorInvocationCadence() {
     }
 }
 
+std::vector<double> delayedCopy(const std::vector<double>& input, int delaySamples) {
+    std::vector<double> expected(input.size(), 0.0);
+    for (auto index = static_cast<std::size_t>(delaySamples); index < input.size(); ++index) {
+        expected[index] = input[index - static_cast<std::size_t>(delaySamples)];
+    }
+    return expected;
+}
+
+std::vector<double> delayInSpans(dtcwpt::DelayBuffer& delay, const std::vector<double>& input,
+                                 const std::vector<int>& spanLengths) {
+    auto output = input;
+    std::size_t cursor = 0;
+    for (int length : spanLengths) {
+        const auto count = std::min(static_cast<std::size_t>(length), output.size() - cursor);
+        delay.processInPlace(std::span<double>(output).subspan(cursor, count));
+        cursor += count;
+    }
+    return output;
+}
+
+void testDelayBufferSpanLengthInvariance() {
+    {
+        dtcwpt::DelayBuffer delay(2, 1);
+        std::vector<double> samples{1.0, 2.0, 3.0};
+        delay.processInPlace(samples);
+        expect(samples == std::vector<double>{0.0, 0.0, 1.0},
+               "three samples in one span through a two-sample delay prepared for one-sample blocks");
+    }
+
+    {
+        const auto input = seededWhiteNoise(80, 4242U);
+        dtcwpt::DelayBuffer delay(5, 4);
+        const auto output = delayInSpans(delay, input, {16, 13, 1, 12, 16, 7, 15});
+        expect(output == delayedCopy(input, 5),
+               "spans up to four times the prepared block size are delayed by five samples");
+    }
+
+    {
+        const auto input = seededWhiteNoise(400, 4243U);
+        dtcwpt::DelayBuffer delay(5, 4);
+        const auto output = delayInSpans(delay, input, {100, 3, 257, 40});
+        expect(output == delayedCopy(input, 5),
+               "spans longer than the internal ring are delayed by five samples");
+    }
+}
+
 }
 
 class CoreStreamingInvarianceTests : public juce::UnitTest {
@@ -429,6 +478,9 @@ public:
 
         beginTest("BandProcessor invocation cadence, bounds and chunk metadata");
         testBandProcessorInvocationCadence();
+
+        beginTest("DelayBuffer delays spans of any length by the configured sample count");
+        testDelayBufferSpanLengthInvariance();
     }
 };
 
