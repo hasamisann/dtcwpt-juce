@@ -56,7 +56,9 @@ private:
     std::vector<double> discardBuffer_;
 
     std::uint64_t streamPos_ = 0;
-    std::uint64_t scStreamPos_ = 0;
+    // False until the first usable sidechain block after prepareToPlay() or reset(). While false the
+    // sidechain bank is skipped, so a processor that never receives a sidechain pays nothing for it.
+    bool sidechainBankRunning_ = false;
 
     std::unique_ptr<BandProcessor> bandProcessor_;
     bool prepared_ = false;

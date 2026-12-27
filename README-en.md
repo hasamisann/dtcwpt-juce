@@ -257,7 +257,7 @@ Pass a sidechain buffer alongside the main buffer to the 2-argument `processBloc
 processor.processBlock(mainBuffer, &sidechainBuffer);
 ```
 
-If `sidechain` is `nullptr`, has 0 channels, or has a different sample count from `mainBuffer`, sidechain processing is disabled for that block without throwing. Sidechain channel count is automatically adjusted to match the main input (duplicating the last channel if fewer, truncating if more), and decimation phase is automatically realigned to the main stream after gaps without sidechain input.
+If `sidechain` is `nullptr`, has 0 channels, or has a different sample count from `mainBuffer`, sidechain processing is disabled for that block without throwing. Sidechain channel count is automatically adjusted to match the main input (duplicating the last channel if fewer, truncating if more). A block without a valid sidechain is analyzed as sidechain silence, so when the sidechain returns, its subbands equal those obtained by passing silence throughout the gap. Once a sidechain has been supplied, the sidechain analysis keeps running on blocks without a valid sidechain until `reset()` or `prepareToPlay()` is called.
 
 Inside `BandProcessor::processAllBands()`, check `BandData::hasSidechain` before reading `sidechainBands`:
 
