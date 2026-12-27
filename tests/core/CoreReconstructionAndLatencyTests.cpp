@@ -24,9 +24,9 @@ namespace {
 
 constexpr double kSampleRate = 48000.0;
 constexpr int kPreparedBlockSize = 512;
-constexpr double kReconstructionMseThresholdDb = -100.0;
-constexpr double kImpulsePeakTolerance = 1.0e-4;
-constexpr double kMaxAbsErrorTolerance = 1.0e-4;
+constexpr double kReconstructionMseThresholdDb = -200.0;
+constexpr double kImpulsePeakTolerance = 1.0e-10;
+constexpr double kMaxAbsErrorTolerance = 1.0e-10;
 constexpr double kTailZeroTolerance = 1.0e-13;
 constexpr double kPreLatencySilenceTolerance = 1.0e-11;
 
@@ -634,7 +634,7 @@ public:
             }
         }
 
-        beginTest("Full delayed reconstruction MSE stays below -100 dB at 44.1, 48 and 96 kHz");
+        beginTest("Full delayed reconstruction MSE stays below -200 dB at 44.1, 48 and 96 kHz");
         testReconstructionMseAcrossSampleRates();
 
         beginTest("SPEC-204 Frequency-weighted audio matches reference samples");

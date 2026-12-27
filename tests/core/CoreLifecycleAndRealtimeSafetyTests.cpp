@@ -559,7 +559,7 @@ void testStrongExceptionSafetyInvalidArguments() {
                                          SidechainRouting::none, baselineLatency).output;
     const auto impulsePeak = peakIndexAndValue(impulseOutput[0]);
     expectEquals(impulsePeak.index, baselineLatency, "subject still reconstructs after failed prepares");
-    expectWithinAbsoluteError(impulsePeak.value, 1.0, 1.0e-4,
+    expectWithinAbsoluteError(impulsePeak.value, 1.0, 1.0e-10,
                               "subject impulse peak after failed prepares");
 }
 

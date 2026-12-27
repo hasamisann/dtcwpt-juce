@@ -483,7 +483,7 @@ void testRegistrationLifecycle() {
                                              SidechainRouting::none, latency).output;
         const auto peak = peakIndexAndValue(impulseOutput[0]);
         expectEquals(peak.index, latency, "passthrough restored after nullptr registration");
-        expectWithinAbsoluteError(peak.value, 1.0, 1.0e-4,
+        expectWithinAbsoluteError(peak.value, 1.0, 1.0e-10,
                                   "passthrough peak restores after nullptr registration");
     }
 
