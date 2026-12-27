@@ -650,6 +650,64 @@ void testComplexUtilsConversions() {
     expect(true, "zero-length complex conversions accept null pointers");
 }
 
+void testComplexMagnitudeRange() {
+    const std::vector<ComplexCase> supported{
+        {1.0e150, 0.0},
+        {0.0, -1.0e150},
+        {0.6e150, -0.8e150},
+        {1.0e-150, 0.0},
+        {0.0, -1.0e-150},
+        {0.6e-150, -0.8e-150}
+    };
+    for (const auto& value : supported) {
+        double mag = 0.0;
+        double phase = 0.0;
+        double backRe = 0.0;
+        double backIm = 0.0;
+        dtcwpt::complexToMagPhase(&value.re, &value.im, &mag, &phase, 1);
+        dtcwpt::magPhaseToComplex(&mag, &phase, &backRe, &backIm, 1);
+        const double expectedMag = std::hypot(value.re, value.im);
+        expectWithinAbsoluteError(mag, expectedMag, 1.0e-12 * expectedMag,
+                                  "magnitude inside the supported range");
+        expectWithinAbsoluteError(phase, std::atan2(value.im, value.re), 1.0e-12,
+                                  "phase inside the supported range");
+        expectWithinAbsoluteError(backRe, value.re, 1.0e-12 * expectedMag,
+                                  "real round trip inside the supported range");
+        expectWithinAbsoluteError(backIm, value.im, 1.0e-12 * expectedMag,
+                                  "imaginary round trip inside the supported range");
+    }
+
+    const std::vector<ComplexCase> overflowing{
+        {1.0e200, 0.0},
+        {0.0, -1.0e200},
+        {0.6e200, -0.8e200}
+    };
+    for (const auto& value : overflowing) {
+        double mag = 0.0;
+        double phase = 0.0;
+        dtcwpt::complexToMagPhase(&value.re, &value.im, &mag, &phase, 1);
+        expect(std::isinf(mag) && mag > 0.0,
+               "magnitude above the supported range overflows to positive infinity");
+        expectWithinAbsoluteError(phase, std::atan2(value.im, value.re), 1.0e-12,
+                                  "phase above the supported magnitude range");
+    }
+
+    const std::vector<ComplexCase> underflowing{
+        {1.0e-200, 0.0},
+        {0.0, -1.0e-200},
+        {0.6e-200, -0.8e-200}
+    };
+    for (const auto& value : underflowing) {
+        double mag = 1.0;
+        double phase = 0.0;
+        dtcwpt::complexToMagPhase(&value.re, &value.im, &mag, &phase, 1);
+        expect(juce::exactlyEqual(mag, 0.0),
+               "magnitude below the supported range underflows to zero");
+        expectWithinAbsoluteError(phase, std::atan2(value.im, value.re), 1.0e-12,
+                                  "phase below the supported magnitude range");
+    }
+}
+
 }
 
 class CoreBandProcessorAndComplexTests : public juce::UnitTest {
@@ -677,6 +735,9 @@ public:
 
         beginTest("Complex magnitude/phase conversions out-of-place and in-place");
         testComplexUtilsConversions();
+
+        beginTest("Complex magnitude conversion inside and outside the supported magnitude range");
+        testComplexMagnitudeRange();
     }
 };
 

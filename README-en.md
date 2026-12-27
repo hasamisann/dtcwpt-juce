@@ -407,7 +407,7 @@ void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n) noexcept;
 ```
 
-`complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`) and are `noexcept` and allocation-free.
+`complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`) and are `noexcept` and allocation-free. `complexToMagPhase()` supports samples whose magnitude is `0` or lies between `1e-150` and `1e150`. It computes the magnitude as the square root of the sum of the squares of `re` and `im`, so `mag` becomes positive infinity for a sample whose magnitude exceeds about `1.3e154`, and becomes `0` or loses precision for a sample whose magnitude is below about `1.5e-154`.
 
 ## Testing
 

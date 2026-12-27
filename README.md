@@ -407,7 +407,7 @@ void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n) noexcept;
 ```
 
-`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しており、`noexcept`かつメモリ非確保です。
+`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しており、`noexcept`かつメモリ非確保です。`complexToMagPhase()`は、振幅が`0`または`1e-150`以上`1e150`以下のサンプルを対象とします。`complexToMagPhase()`は振幅を`re`と`im`の二乗和の平方根として求めるため、振幅が約`1.3e154`を超えるサンプルでは`mag`が正の無限大になり、約`1.5e-154`を下回るサンプルでは`mag`が`0`になるか精度を失います。
 
 ## テスト
 
