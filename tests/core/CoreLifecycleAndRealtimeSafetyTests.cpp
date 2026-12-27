@@ -3,8 +3,12 @@
 #include "../util/SpecAssertions.h"
 #include "../util/TopologyFixtures.h"
 
+#include <dtcwpt/dtcwpt_analysis_node.h>
 #include <dtcwpt/dtcwpt_band_processor.h>
+#include <dtcwpt/dtcwpt_delay_buffer.h>
 #include <dtcwpt/dtcwpt_processor.h>
+#include <dtcwpt/dtcwpt_stateful_filter.h>
+#include <dtcwpt/dtcwpt_synthesis_node.h>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
@@ -20,6 +24,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -30,6 +35,27 @@ namespace {
 constexpr double kSampleRate = 48000.0;
 constexpr int kPreparedBlockSize = 64;
 
+template <typename T>
+constexpr bool isNeitherCopyableNorMovable = !std::is_copy_constructible_v<T>
+                                          && !std::is_copy_assignable_v<T>
+                                          && !std::is_move_constructible_v<T>
+                                          && !std::is_move_assignable_v<T>;
+
+static_assert(std::is_default_constructible_v<dtcwpt::detail::DelayBuffer>);
+static_assert(!std::is_copy_constructible_v<dtcwpt::detail::DelayBuffer>,
+              "DelayBuffer must not be copy constructible");
+static_assert(!std::is_copy_assignable_v<dtcwpt::detail::DelayBuffer>,
+              "DelayBuffer must not be copy assignable");
+static_assert(std::is_nothrow_move_constructible_v<dtcwpt::detail::DelayBuffer>,
+              "DelayBuffer move construction must be noexcept");
+static_assert(std::is_nothrow_move_assignable_v<dtcwpt::detail::DelayBuffer>,
+              "DelayBuffer move assignment must be noexcept");
+static_assert(isNeitherCopyableNorMovable<dtcwpt::detail::StatefulFilter>,
+              "StatefulFilter must be neither copyable nor movable");
+static_assert(isNeitherCopyableNorMovable<dtcwpt::detail::AnalysisNode>,
+              "AnalysisNode must be neither copyable nor movable");
+static_assert(isNeitherCopyableNorMovable<dtcwpt::detail::SynthesisNode>,
+              "SynthesisNode must be neither copyable nor movable");
 static_assert(noexcept(std::declval<dtcwpt::BandProcessor&>().reset()));
 static_assert(noexcept(std::declval<dtcwpt::DTCWPTProcessor&>().processBlock(
                   std::declval<juce::AudioBuffer<double>&>())),

@@ -6,9 +6,17 @@
 
 namespace dtcwpt::detail {
 
+// Neither copyable nor movable. A filter has no valid state without its heap buffer, so a
+// moved-from filter could only be made safe by a branch in pushSample(), which runs once per sample.
+// Owners therefore construct filters in place.
 class StatefulFilter {
 public:
     explicit StatefulFilter(std::span<const double> kernel);
+
+    StatefulFilter(const StatefulFilter&) = delete;
+    StatefulFilter& operator=(const StatefulFilter&) = delete;
+    StatefulFilter(StatefulFilter&&) = delete;
+    StatefulFilter& operator=(StatefulFilter&&) = delete;
 
     void pushSample(double x) noexcept;
 

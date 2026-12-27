@@ -463,6 +463,87 @@ void testDelayBufferSpanLengthInvariance() {
     }
 }
 
+struct DelayStreamCase {
+    std::vector<double> warmup;
+    std::vector<double> continuation;
+    std::vector<double> expectedContinuation;
+};
+
+DelayStreamCase makeDelayStreamCase(int delaySamples, std::uint32_t seed) {
+    const auto stream = seededWhiteNoise(96, seed);
+    constexpr std::size_t warmupLength = 37;
+    const auto expected = delayedCopy(stream, delaySamples);
+    const auto split = static_cast<std::ptrdiff_t>(warmupLength);
+    return {std::vector<double>(stream.begin(), stream.begin() + split),
+            std::vector<double>(stream.begin() + split, stream.end()),
+            std::vector<double>(expected.begin() + split, expected.end())};
+}
+
+void testDelayBufferMoveKeepsStreamHistory() {
+    {
+        const auto stream = makeDelayStreamCase(5, 4301U);
+        dtcwpt::detail::DelayBuffer source(5, 4);
+        dtcwpt::detail::DelayBuffer control(5, 4);
+        delayInSpans(source, stream.warmup, {37});
+        delayInSpans(control, stream.warmup, {37});
+
+        dtcwpt::detail::DelayBuffer destination(std::move(source));
+        const auto moved = delayInSpans(destination, stream.continuation, {7, 20, 32});
+        const auto unmoved = delayInSpans(control, stream.continuation, {7, 20, 32});
+        expect(moved == unmoved && moved == stream.expectedContinuation,
+               "a move-constructed delay continues the five-sample delayed stream of its source");
+
+        const auto passed = delayInSpans(source, stream.continuation, {7, 20, 32});
+        expect(passed == stream.continuation,
+               "a delay that was the source of a move construction passes spans through unchanged");
+    }
+
+    {
+        const auto stream = makeDelayStreamCase(5, 4302U);
+        dtcwpt::detail::DelayBuffer source(5, 4);
+        dtcwpt::detail::DelayBuffer control(5, 4);
+        dtcwpt::detail::DelayBuffer destination(3, 64);
+        delayInSpans(source, stream.warmup, {37});
+        delayInSpans(control, stream.warmup, {37});
+        delayInSpans(destination, seededWhiteNoise(50, 4303U), {50});
+
+        destination = std::move(source);
+        const auto moved = delayInSpans(destination, stream.continuation, {7, 20, 32});
+        const auto unmoved = delayInSpans(control, stream.continuation, {7, 20, 32});
+        expect(moved == unmoved && moved == stream.expectedContinuation,
+               "a delay move-assigned over a larger three-sample delay continues the five-sample stream");
+
+        const auto passed = delayInSpans(source, stream.continuation, {7, 20, 32});
+        expect(passed == stream.continuation,
+               "a delay that was the source of a move assignment passes spans through unchanged");
+    }
+
+    {
+        const auto stream = makeDelayStreamCase(40, 4304U);
+        dtcwpt::detail::DelayBuffer source(40, 64);
+        dtcwpt::detail::DelayBuffer destination(2, 1);
+        delayInSpans(source, stream.warmup, {37});
+        delayInSpans(destination, seededWhiteNoise(9, 4305U), {9});
+
+        destination = std::move(source);
+        const auto moved = delayInSpans(destination, stream.continuation, {59});
+        expect(moved == stream.expectedContinuation,
+               "a delay move-assigned over a smaller two-sample delay continues the forty-sample stream");
+    }
+
+    {
+        const auto stream = makeDelayStreamCase(5, 4306U);
+        dtcwpt::detail::DelayBuffer delay(5, 4);
+        delayInSpans(delay, stream.warmup, {37});
+
+        auto& alias = delay;
+        delay = std::move(alias);
+        const auto output = delayInSpans(delay, stream.continuation, {7, 20, 32});
+        expect(output == stream.expectedContinuation,
+               "a delay move-assigned to itself continues the five-sample delayed stream");
+    }
+}
+
 }
 
 class CoreStreamingInvarianceTests : public juce::UnitTest {
@@ -481,6 +562,9 @@ public:
 
         beginTest("DelayBuffer delays spans of any length by the configured sample count");
         testDelayBufferSpanLengthInvariance();
+
+        beginTest("DelayBuffer move keeps the stream history and leaves a pass-through source");
+        testDelayBufferMoveKeepsStreamHistory();
     }
 };
 

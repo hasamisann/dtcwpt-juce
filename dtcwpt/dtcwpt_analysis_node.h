@@ -10,9 +10,15 @@ struct AnalysisChildOutputs {
     double high = 0.0;
 };
 
+// Neither copyable nor movable, because its StatefulFilter members are not.
 class AnalysisNode {
 public:
     explicit AnalysisNode(const filters::FilterCoefficients& coefs);
+
+    AnalysisNode(const AnalysisNode&) = delete;
+    AnalysisNode& operator=(const AnalysisNode&) = delete;
+    AnalysisNode(AnalysisNode&&) = delete;
+    AnalysisNode& operator=(AnalysisNode&&) = delete;
 
     bool processArrival(double sampleValue, AnalysisChildOutputs& outputs) noexcept;
 
