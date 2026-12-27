@@ -49,7 +49,7 @@ public:
     void reset() noexcept override {
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         for (int channel = 0; channel < data.numChannels; ++channel) {
             for (int band = 0; band < data.numBands; ++band) {
                 const std::size_t index = static_cast<std::size_t>(channel * numBands_ + band);
@@ -144,7 +144,7 @@ public:
         dimensionMismatches = 0;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         ++callCount;
         if (data.numChannels != preparedNumChannels || data.numBands != preparedNumBands) {
             ++dimensionMismatches;

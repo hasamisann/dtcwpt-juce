@@ -323,7 +323,7 @@ class FrequencyGain final : public dtcwpt::BandProcessor {
 public:
     void prepare(double, int, int, int) override {}
     void reset() noexcept override {}
-    void processAllBands(dtcwpt::BandData& data) noexcept override {
+    void processAllBands(const dtcwpt::BandData& data) noexcept override {
         for (std::size_t i = 0; i < data.descriptors.size(); ++i) {
             auto& view = data.bands[0][i];
             const double gain = 1.0 - data.descriptors[i].frequencyRange().lo / 2.0;

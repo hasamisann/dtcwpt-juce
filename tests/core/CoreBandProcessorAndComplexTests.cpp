@@ -15,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,10 @@ constexpr double kSampleRate = 48000.0;
 constexpr int kPreparedBlockSize = 64;
 constexpr double kTwoPi = 6.28318530717958647692;
 
+static_assert(std::is_same_v<decltype(&dtcwpt::BandProcessor::processAllBands),
+                             void (dtcwpt::BandProcessor::*)(const dtcwpt::BandData&)>,
+              "processAllBands receives BandData as const");
+
 class OrderAndEnergyBandProcessor : public dtcwpt::BandProcessor {
 public:
     void prepare(double, int, int numBands, int) override {
@@ -36,7 +41,7 @@ public:
         std::fill(energies.begin(), energies.end(), 0.0);
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         if (static_cast<int>(data.inputStartSample) < warmupInputSample) {
             return;
         }
@@ -377,7 +382,7 @@ public:
         events->push_back(name + ":reset");
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         events->push_back(name + ":processAllBands");
         (void) data;
     }
@@ -400,7 +405,7 @@ public:
         ++resetCount;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         for (int channel = 0; channel < data.numChannels; ++channel) {
             for (int band = 0; band < data.numBands; ++band) {
                 auto& view = data.bands[static_cast<std::size_t>(channel)][static_cast<std::size_t>(band)];

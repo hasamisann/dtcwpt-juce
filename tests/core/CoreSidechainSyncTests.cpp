@@ -47,7 +47,7 @@ public:
         snapshots.clear();
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         CallbackSnapshot snapshot;
         snapshot.hasSidechain = data.hasSidechain;
         snapshot.numChannels = data.numChannels;

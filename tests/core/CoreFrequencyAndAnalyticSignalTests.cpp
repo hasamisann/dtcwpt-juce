@@ -34,7 +34,7 @@ public:
         std::fill(energies.begin(), energies.end(), 0.0);
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         if (static_cast<int>(data.inputStartSample) < warmupInputSample) {
             return;
         }
@@ -83,7 +83,7 @@ public:
         imag.clear();
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         if (targetBand < 0 || targetBand >= data.numBands || data.numChannels < 1) {
             return;
         }
@@ -112,7 +112,7 @@ public:
         complexEnergy = 0.0;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         if (targetBand < 0 || targetBand >= data.numBands || data.numChannels < 1) {
             return;
         }
@@ -155,7 +155,7 @@ public:
         imagEnergy = 0.0;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         for (int channel = 0; channel < data.numChannels; ++channel) {
             for (int band = 0; band < data.numBands; ++band) {
                 const auto& view = data.bands[static_cast<std::size_t>(channel)][static_cast<std::size_t>(band)];

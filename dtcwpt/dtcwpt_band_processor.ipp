@@ -5,10 +5,10 @@
 
 namespace dtcwpt {
 
-void BandProcessor::processAllBands(BandData& data) {
+void BandProcessor::processAllBands(const BandData& data) {
     for (int ch = 0; ch < data.numChannels; ++ch) {
         for (int b = 0; b < data.numBands; ++b) {
-            auto& view = data.bands[static_cast<std::size_t>(ch)][static_cast<std::size_t>(b)];
+            const auto& view = data.bands[static_cast<std::size_t>(ch)][static_cast<std::size_t>(b)];
             processBand(b, view.re, view.im, view.numSamples);
         }
     }

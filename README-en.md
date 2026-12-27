@@ -248,7 +248,7 @@ Input -> [Analysis] -> [Delay Compensation] -> [Band Processing] -> [Synthesis] 
 Subclass `dtcwpt::BandProcessor` and transfer ownership via `setBandProcessor()`. For simple band-independent processing, override `processBand()` or use `makeLambdaProcessor()`. For cross-band, cross-channel, or sidechain processing, override `processAllBands()`.
 
 - `prepare(sampleRate, maxSamplesPerBand, numBands, numChannels)`: Called during `DTCWPTProcessor::prepareToPlay()`, or immediately when `setBandProcessor()` is called on an already-prepared processor. Allocate working buffers here.
-- `processAllBands(BandData& data)`: Override for cross-band, cross-channel, or sidechain processing. The default implementation iterates over all channels and bands and calls `processBand()`.
+- `processAllBands(const BandData& data)`: Override for cross-band, cross-channel, or sidechain processing. The default implementation iterates over all channels and bands and calls `processBand()`.
 - `processBand(bandIndex, re, im, numSamples)`: Override for independent per-band processing (default is a no-op).
 - `reset()`: Clears internal state on playback restart or when `DTCWPTProcessor::reset()` is called.
 
@@ -267,15 +267,15 @@ If `sidechain` is `nullptr`, has 0 channels, or has a different sample count fro
 Inside `BandProcessor::processAllBands()`, check `BandData::hasSidechain` before reading `sidechainBands`:
 
 ```cpp
-void processAllBands(dtcwpt::BandData& data) override {
+void processAllBands(const dtcwpt::BandData& data) override {
     if (!data.hasSidechain) {
         return;
     }
 
     for (int ch = 0; ch < data.numChannels; ++ch) {
         for (int b = 0; b < data.numBands; ++b) {
-            auto& main = data.bands[ch][b];
-            auto& sc = data.sidechainBands[ch][b];
+            const auto& main = data.bands[ch][b];
+            const auto& sc = data.sidechainBands[ch][b];
             // Process using main.re, main.im and sc.re, sc.im (length main.numSamples)
         }
     }
@@ -385,7 +385,7 @@ public:
     virtual ~BandProcessor() = default;
     virtual void prepare(double sampleRate, int maxSamplesPerBand,
                          int numBands, int numChannels) = 0;
-    virtual void processAllBands(BandData& data);
+    virtual void processAllBands(const BandData& data);
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);
     virtual void reset() noexcept = 0;
@@ -396,7 +396,7 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers. `makeLambdaProcessor()` throws `std::invalid_argument` when given an empty `BandProcessorFunc`.
+In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers. `BandData` is passed as `const`: a callback rewrites samples through `re` and `im`, but it cannot change the tables themselves (`bands`, `sidechainBands`, `descriptors`, and the scalar fields). `makeLambdaProcessor()` throws `std::invalid_argument` when given an empty `BandProcessorFunc`.
 
 #### Complex Conversion Utilities
 

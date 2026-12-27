@@ -93,7 +93,7 @@ public:
         ++resetCount;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         ++processCount;
         for (int channel = 0; channel < data.numChannels; ++channel) {
             for (int band = 0; band < data.numBands; ++band) {
@@ -128,7 +128,7 @@ public:
         ++resetCount;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         for (int channel = 0; channel < data.numChannels; ++channel) {
             for (int band = 0; band < data.numBands; ++band) {
                 auto& view = data.bands[static_cast<std::size_t>(channel)][static_cast<std::size_t>(band)];
