@@ -82,7 +82,7 @@ target_link_libraries(dtcwpt_benchmarks
 
 set_tests_properties(dtcwpt_core_tests PROPERTIES TIMEOUT 600)
 
-if(UNIX AND NOT APPLE AND NOT "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "sanitize=[^ ]*(address|thread|memory)")
+if(UNIX AND NOT APPLE AND NOT "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "sanitize=[^ ]*(address|thread|memory|leak|realtime)")
     target_compile_definitions(dtcwpt_core_tests PRIVATE DTCWPT_WRAP_LIBC_ALLOC=1)
     target_link_options(dtcwpt_core_tests PRIVATE
         "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=posix_memalign,--wrap=aligned_alloc"
