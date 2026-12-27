@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(dtcwpt_tests VERSION 0.2.0 LANGUAGES C CXX)
+project(dtcwpt_tests VERSION 0.2.1 LANGUAGES C CXX)
 
 # The build and ctest commands select Release with --config and -C, which single-config generators ignore;
 # without a default they would compile the tests and benchmarks unoptimised.
