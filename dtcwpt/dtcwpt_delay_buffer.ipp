@@ -3,18 +3,39 @@
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
+#include <utility>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 DelayBuffer::DelayBuffer(int delaySamples, int blockSize)
     : delay_(delaySamples) {
     if (delaySamples < 0 || blockSize <= 0)
         throw std::invalid_argument("Delay must be non-negative and block size positive");
+    if (delaySamples == 0)
+        return;
 
     const size_t minimumSize = static_cast<size_t>(blockSize) * 2
                              + static_cast<size_t>(delaySamples);
     size_ = std::bit_ceil(std::max<size_t>(minimumSize, 1));
     buffer_.assign(size_ * 2, 0.0);
+}
+
+DelayBuffer::DelayBuffer(DelayBuffer&& other) noexcept
+    : size_(std::exchange(other.size_, 0))
+    , buffer_(std::move(other.buffer_))
+    , writeCursor_(std::exchange(other.writeCursor_, 0))
+    , delay_(std::exchange(other.delay_, 0)) {
+}
+
+DelayBuffer& DelayBuffer::operator=(DelayBuffer&& other) noexcept {
+    // Taking the state into a temporary first makes self-assignment a no-op: the state leaves this
+    // object and the swaps bring it back.
+    DelayBuffer taken(std::move(other));
+    std::swap(size_, taken.size_);
+    buffer_.swap(taken.buffer_);
+    std::swap(writeCursor_, taken.writeCursor_);
+    std::swap(delay_, taken.delay_);
+    return *this;
 }
 
 void DelayBuffer::processInPlace(std::span<double> samples) noexcept {
@@ -51,4 +72,4 @@ void DelayBuffer::reset() noexcept {
     writeCursor_ = 0;
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

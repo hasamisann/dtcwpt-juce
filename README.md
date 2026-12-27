@@ -222,7 +222,7 @@ for (const auto& band : octaves.bands()) {
 
 #### バンド記述子（BandDescriptor）
 
-`BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`（`1`〜`12`）を持つ軽量な値型です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
+`BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`を持つ軽量な値型です。`isValid()`は、`depth`が`0`〜`12`で`frequencyIndex`が$2^{\text{depth}}$未満のときに`true`を返します。既定構築した`BandDescriptor{0, 0}`は、分割前の全帯域（`frequencyRange()`が`{0.0, 1.0}`）を表す深さ`0`の有効な値です。`Topology`が保持する帯域の`depth`は`1`〜`12`です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
 
 #### トポロジーと処理時間
 
@@ -248,7 +248,7 @@ for (const auto& band : octaves.bands()) {
 サブバンド処理を実装するには`dtcwpt::BandProcessor`を継承し、`setBandProcessor()`で所有権を渡します。単純なバンド単位の処理であれば`processBand()`のオーバーライドまたは`makeLambdaProcessor()`を使い、クロスバンド・クロスチャンネル・サイドチェーン参照が必要な場合は`processAllBands()`をオーバーライドします。
 
 - `prepare(sampleRate, maxSamplesPerBand, numBands, numChannels)`: `DTCWPTProcessor::prepareToPlay()`実行時、または準備完了後に`setBandProcessor()`を呼んだ時点で呼び出されます。作業用バッファはこの中で確保してください。
-- `processAllBands(BandData& data)`: クロスバンド処理、クロスチャンネル処理、またはサイドチェーン参照を行う場合にオーバーライドします。既定実装は全チャンネル・全バンドを走査して`processBand()`を呼び出します。
+- `processAllBands(const BandData& data)`: クロスバンド処理、クロスチャンネル処理、またはサイドチェーン参照を行う場合にオーバーライドします。既定実装は全チャンネル・全バンドを走査して`processBand()`を呼び出します。
 - `processBand(bandIndex, re, im, numSamples)`: バンド単位の独立した処理を行う場合にオーバーライドします（既定実装はノーオペレーション）。
 - `reset()`: 再生再開時や`DTCWPTProcessor::reset()`の呼び出し時に内部状態を初期化します。
 
@@ -267,15 +267,15 @@ processor.processBlock(mainBuffer, &sidechainBuffer);
 `BandProcessor::processAllBands()`内では`BandData::hasSidechain`を確認して`sidechainBands`を参照します。
 
 ```cpp
-void processAllBands(dtcwpt::BandData& data) override {
+void processAllBands(const dtcwpt::BandData& data) override {
     if (!data.hasSidechain) {
         return;
     }
 
     for (int ch = 0; ch < data.numChannels; ++ch) {
         for (int b = 0; b < data.numBands; ++b) {
-            auto& main = data.bands[ch][b];
-            auto& sc = data.sidechainBands[ch][b];
+            const auto& main = data.bands[ch][b];
+            const auto& sc = data.sidechainBands[ch][b];
             // main.re, main.im と sc.re, sc.im（長さ main.numSamples）を使って処理
         }
     }
@@ -325,7 +325,7 @@ struct BandDescriptor {
     static constexpr int kMaxDepth = 12;
 
     std::uint16_t frequencyIndex = 0; // 同深度内の周波数順番号（0 = 最低域）
-    std::uint8_t depth = 0;           // 分割の深さ（有効帯域は1〜12）
+    std::uint8_t depth = 0;           // 分割の深さ（isValid()は0〜12、Topologyの帯域は1〜12）
 
     constexpr bool isValid() const noexcept;
     constexpr int stride() const noexcept;
@@ -385,7 +385,7 @@ public:
     virtual ~BandProcessor() = default;
     virtual void prepare(double sampleRate, int maxSamplesPerBand,
                          int numBands, int numChannels) = 0;
-    virtual void processAllBands(BandData& data);
+    virtual void processAllBands(const BandData& data);
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);
     virtual void reset() noexcept = 0;
@@ -396,7 +396,7 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^minDepth)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。`makeLambdaProcessor()`は、空の`BandProcessorFunc`を渡すと`std::invalid_argument`を送出します。
+`BandProcessor::prepare()`の`maxSamplesPerBand`は、1回の`processAllBands()`で1バンドに渡されるサンプル数の上限（`ceil(maxBlockSize / 2^minDepth)`）です。`BandData`のポインタおよび`descriptors`はプロセッサ内部バッファへのゼロコピー参照です。`BandData`は`const`で渡され、コールバックは`re`と`im`を通じてサンプルを書き換えますが、テーブル自体（`bands`、`sidechainBands`、`descriptors`と各スカラー値）は変更できません。`makeLambdaProcessor()`は、空の`BandProcessorFunc`を渡すと`std::invalid_argument`を送出します。
 
 #### 複素変換ユーティリティ
 
@@ -407,7 +407,7 @@ void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n) noexcept;
 ```
 
-`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しており、`noexcept`かつメモリ非確保です。
+`complexToMagPhase()`と`magPhaseToComplex()`は`re == mag`かつ`im == phase`の同時インプレース呼び出しに対応しており、`noexcept`かつメモリ非確保です。`complexToMagPhase()`は、振幅が`0`または`1e-150`以上`1e150`以下のサンプルを対象とします。`complexToMagPhase()`は振幅を`re`と`im`の二乗和の平方根として求めるため、振幅が約`1.3e154`を超えるサンプルでは`mag`が正の無限大になり、約`1.5e-154`を下回るサンプルでは`mag`が`0`になるか精度を失います。
 
 ## テスト
 

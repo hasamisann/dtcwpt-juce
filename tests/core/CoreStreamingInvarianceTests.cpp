@@ -49,7 +49,7 @@ public:
     void reset() noexcept override {
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         for (int channel = 0; channel < data.numChannels; ++channel) {
             for (int band = 0; band < data.numBands; ++band) {
                 const std::size_t index = static_cast<std::size_t>(channel * numBands_ + band);
@@ -144,7 +144,7 @@ public:
         dimensionMismatches = 0;
     }
 
-    void processAllBands(dtcwpt::BandData& data) override {
+    void processAllBands(const dtcwpt::BandData& data) override {
         ++callCount;
         if (data.numChannels != preparedNumChannels || data.numBands != preparedNumBands) {
             ++dimensionMismatches;
@@ -425,7 +425,7 @@ std::vector<double> delayedCopy(const std::vector<double>& input, int delaySampl
     return expected;
 }
 
-std::vector<double> delayInSpans(dtcwpt::DelayBuffer& delay, const std::vector<double>& input,
+std::vector<double> delayInSpans(dtcwpt::detail::DelayBuffer& delay, const std::vector<double>& input,
                                  const std::vector<int>& spanLengths) {
     auto output = input;
     std::size_t cursor = 0;
@@ -439,7 +439,7 @@ std::vector<double> delayInSpans(dtcwpt::DelayBuffer& delay, const std::vector<d
 
 void testDelayBufferSpanLengthInvariance() {
     {
-        dtcwpt::DelayBuffer delay(2, 1);
+        dtcwpt::detail::DelayBuffer delay(2, 1);
         std::vector<double> samples{1.0, 2.0, 3.0};
         delay.processInPlace(samples);
         expect(samples == std::vector<double>{0.0, 0.0, 1.0},
@@ -448,7 +448,7 @@ void testDelayBufferSpanLengthInvariance() {
 
     {
         const auto input = seededWhiteNoise(80, 4242U);
-        dtcwpt::DelayBuffer delay(5, 4);
+        dtcwpt::detail::DelayBuffer delay(5, 4);
         const auto output = delayInSpans(delay, input, {16, 13, 1, 12, 16, 7, 15});
         expect(output == delayedCopy(input, 5),
                "spans up to four times the prepared block size are delayed by five samples");
@@ -456,10 +456,91 @@ void testDelayBufferSpanLengthInvariance() {
 
     {
         const auto input = seededWhiteNoise(400, 4243U);
-        dtcwpt::DelayBuffer delay(5, 4);
+        dtcwpt::detail::DelayBuffer delay(5, 4);
         const auto output = delayInSpans(delay, input, {100, 3, 257, 40});
         expect(output == delayedCopy(input, 5),
                "spans longer than the internal ring are delayed by five samples");
+    }
+}
+
+struct DelayStreamCase {
+    std::vector<double> warmup;
+    std::vector<double> continuation;
+    std::vector<double> expectedContinuation;
+};
+
+DelayStreamCase makeDelayStreamCase(int delaySamples, std::uint32_t seed) {
+    const auto stream = seededWhiteNoise(96, seed);
+    constexpr std::size_t warmupLength = 37;
+    const auto expected = delayedCopy(stream, delaySamples);
+    const auto split = static_cast<std::ptrdiff_t>(warmupLength);
+    return {std::vector<double>(stream.begin(), stream.begin() + split),
+            std::vector<double>(stream.begin() + split, stream.end()),
+            std::vector<double>(expected.begin() + split, expected.end())};
+}
+
+void testDelayBufferMoveKeepsStreamHistory() {
+    {
+        const auto stream = makeDelayStreamCase(5, 4301U);
+        dtcwpt::detail::DelayBuffer source(5, 4);
+        dtcwpt::detail::DelayBuffer control(5, 4);
+        delayInSpans(source, stream.warmup, {37});
+        delayInSpans(control, stream.warmup, {37});
+
+        dtcwpt::detail::DelayBuffer destination(std::move(source));
+        const auto moved = delayInSpans(destination, stream.continuation, {7, 20, 32});
+        const auto unmoved = delayInSpans(control, stream.continuation, {7, 20, 32});
+        expect(moved == unmoved && moved == stream.expectedContinuation,
+               "a move-constructed delay continues the five-sample delayed stream of its source");
+
+        const auto passed = delayInSpans(source, stream.continuation, {7, 20, 32});
+        expect(passed == stream.continuation,
+               "a delay that was the source of a move construction passes spans through unchanged");
+    }
+
+    {
+        const auto stream = makeDelayStreamCase(5, 4302U);
+        dtcwpt::detail::DelayBuffer source(5, 4);
+        dtcwpt::detail::DelayBuffer control(5, 4);
+        dtcwpt::detail::DelayBuffer destination(3, 64);
+        delayInSpans(source, stream.warmup, {37});
+        delayInSpans(control, stream.warmup, {37});
+        delayInSpans(destination, seededWhiteNoise(50, 4303U), {50});
+
+        destination = std::move(source);
+        const auto moved = delayInSpans(destination, stream.continuation, {7, 20, 32});
+        const auto unmoved = delayInSpans(control, stream.continuation, {7, 20, 32});
+        expect(moved == unmoved && moved == stream.expectedContinuation,
+               "a delay move-assigned over a larger three-sample delay continues the five-sample stream");
+
+        const auto passed = delayInSpans(source, stream.continuation, {7, 20, 32});
+        expect(passed == stream.continuation,
+               "a delay that was the source of a move assignment passes spans through unchanged");
+    }
+
+    {
+        const auto stream = makeDelayStreamCase(40, 4304U);
+        dtcwpt::detail::DelayBuffer source(40, 64);
+        dtcwpt::detail::DelayBuffer destination(2, 1);
+        delayInSpans(source, stream.warmup, {37});
+        delayInSpans(destination, seededWhiteNoise(9, 4305U), {9});
+
+        destination = std::move(source);
+        const auto moved = delayInSpans(destination, stream.continuation, {59});
+        expect(moved == stream.expectedContinuation,
+               "a delay move-assigned over a smaller two-sample delay continues the forty-sample stream");
+    }
+
+    {
+        const auto stream = makeDelayStreamCase(5, 4306U);
+        dtcwpt::detail::DelayBuffer delay(5, 4);
+        delayInSpans(delay, stream.warmup, {37});
+
+        auto& alias = delay;
+        delay = std::move(alias);
+        const auto output = delayInSpans(delay, stream.continuation, {7, 20, 32});
+        expect(output == stream.expectedContinuation,
+               "a delay move-assigned to itself continues the five-sample delayed stream");
     }
 }
 
@@ -472,7 +553,7 @@ public:
     }
 
     void runTest() override {
-        dtcwpt_test::activeUnitTest() = this;
+        const dtcwpt_test::ScopedActiveUnitTest activeUnitTestScope(*this);
         beginTest("Output is sample-for-sample invariant to host block partitioning");
         testBlockPartitionInvariance();
 
@@ -481,6 +562,9 @@ public:
 
         beginTest("DelayBuffer delays spans of any length by the configured sample count");
         testDelayBufferSpanLengthInvariance();
+
+        beginTest("DelayBuffer move keeps the stream history and leaves a pass-through source");
+        testDelayBufferMoveKeepsStreamHistory();
     }
 };
 

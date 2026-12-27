@@ -3,16 +3,22 @@
 #include "dtcwpt_filter_structs.h"
 #include "dtcwpt_stateful_filter.h"
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 struct AnalysisChildOutputs {
     double low = 0.0;
     double high = 0.0;
 };
 
+// Neither copyable nor movable, because its StatefulFilter members are not.
 class AnalysisNode {
 public:
     explicit AnalysisNode(const filters::FilterCoefficients& coefs);
+
+    AnalysisNode(const AnalysisNode&) = delete;
+    AnalysisNode& operator=(const AnalysisNode&) = delete;
+    AnalysisNode(AnalysisNode&&) = delete;
+    AnalysisNode& operator=(AnalysisNode&&) = delete;
 
     bool processArrival(double sampleValue, AnalysisChildOutputs& outputs) noexcept;
 
@@ -26,4 +32,4 @@ private:
     bool parity_ = false;
 };
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

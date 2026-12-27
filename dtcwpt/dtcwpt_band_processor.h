@@ -38,7 +38,11 @@ public:
     virtual void prepare(double sampleRate, int maxSamplesPerBand,
                          int numBands, int numChannels) = 0;
 
-    virtual void processAllBands(BandData& data);
+    // The processor reuses `data` for every chunk and indexes its tables without size checks, so a
+    // callback that resized or swapped them would cause out-of-bounds access on the next chunk; const
+    // makes that a compile error. The samples behind `re` / `im` stay writable, and writing them is
+    // how a callback changes the output.
+    virtual void processAllBands(const BandData& data);
 
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);

@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 namespace {
 
@@ -53,4 +53,4 @@ void SynthesisNode::reset() noexcept {
     oddTick_ = false;
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

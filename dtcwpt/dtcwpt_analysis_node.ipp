@@ -1,6 +1,6 @@
 #include "dtcwpt_analysis_node.h"
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 AnalysisNode::AnalysisNode(const filters::FilterCoefficients& coefs)
     : filterLow_(coefs.h0)
@@ -28,4 +28,4 @@ void AnalysisNode::reset() noexcept {
     parity_ = false;
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

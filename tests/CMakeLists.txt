@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
-project(dtcwpt_tests VERSION 0.2.0 LANGUAGES C CXX)
+project(dtcwpt_tests VERSION 0.2.1 LANGUAGES C CXX)
+
+# The build and ctest commands select Release with --config and -C, which single-config generators ignore;
+# without a default they would compile the tests and benchmarks unoptimised.
+get_property(DTCWPT_TESTS_IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(PROJECT_IS_TOP_LEVEL AND NOT DTCWPT_TESTS_IS_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type for single-config generators" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+    message(STATUS "CMAKE_BUILD_TYPE is not set; defaulting to Release")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,7 +82,7 @@ target_link_libraries(dtcwpt_benchmarks
 
 set_tests_properties(dtcwpt_core_tests PROPERTIES TIMEOUT 600)
 
-if(UNIX AND NOT APPLE AND NOT "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "sanitize=[^ ]*(address|thread|memory)")
+if(UNIX AND NOT APPLE AND NOT "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "sanitize=[^ ]*(address|thread|memory|leak|realtime)")
     target_compile_definitions(dtcwpt_core_tests PRIVATE DTCWPT_WRAP_LIBC_ALLOC=1)
     target_link_options(dtcwpt_core_tests PRIVATE
         "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=posix_memalign,--wrap=aligned_alloc"

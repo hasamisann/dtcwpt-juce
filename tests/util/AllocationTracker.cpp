@@ -66,19 +66,13 @@ extern "C" void __wrap_free(void* pointer) {
 }
 
 extern "C" int __wrap_posix_memalign(void** memory, std::size_t alignment, std::size_t size) {
-    const int result = __real_posix_memalign(memory, alignment, size);
-    if (result == 0) {
-        ++allocationCount;
-    }
-    return result;
+    ++allocationCount;
+    return __real_posix_memalign(memory, alignment, size);
 }
 
 extern "C" void* __wrap_aligned_alloc(std::size_t alignment, std::size_t size) {
-    void* memory = __real_aligned_alloc(alignment, size);
-    if (memory != nullptr) {
-        ++allocationCount;
-    }
-    return memory;
+    ++allocationCount;
+    return __real_aligned_alloc(alignment, size);
 }
 #endif
 

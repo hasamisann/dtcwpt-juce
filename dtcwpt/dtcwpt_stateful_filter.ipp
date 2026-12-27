@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cmath>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 StatefulFilter::StatefulFilter(std::span<const double> kernel) {
     assert(!kernel.empty());
@@ -48,4 +48,4 @@ void StatefulFilter::reset() noexcept {
     cursor_ = 0;
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

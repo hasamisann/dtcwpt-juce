@@ -4,10 +4,29 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <functional>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
-void DualTreeAnalysisBank::prepare(const detail::FilterBankPlan& plan, int maxBlockSize, int channelNum) {
+namespace {
+
+using CoefficientRefs = std::vector<std::reference_wrapper<const filters::FilterCoefficients>>;
+
+// AnalysisNode and SynthesisNode are immovable, so a vector of them cannot grow by emplace_back().
+// It is built in one step by the range constructor, which for forward iterators constructs each
+// element in place from *first and needs no element move. This list is that range.
+CoefficientRefs coefficientRefsFor(const std::vector<PlanNode>& nodes, bool imaginaryTree) {
+    CoefficientRefs refs;
+    refs.reserve(nodes.size());
+    for (const auto& node : nodes) {
+        refs.emplace_back(filterCoefficientsFor(node, imaginaryTree));
+    }
+    return refs;
+}
+
+} // namespace
+
+void DualTreeAnalysisBank::prepare(const FilterBankPlan& plan, int maxBlockSize, int channelNum) {
     const auto& nodes = plan.nodes;
     const auto& bands = plan.bands;
     const auto& leafSubbandDelays = plan.leafSubbandDelays;
@@ -15,23 +34,21 @@ void DualTreeAnalysisBank::prepare(const detail::FilterBankPlan& plan, int maxBl
     const std::size_t numBands = bands.size();
 
     const int nextMaxBlockSize = std::max(0, maxBlockSize);
-    std::vector<detail::PlanNode> nextLinks;
+    std::vector<PlanNode> nextLinks;
     std::vector<ChannelStorage> nextChannels;
     std::vector<DenseWorkItem> nextWorklist;
 
     if (numInternal != 0 && numBands != 0 && channelNum > 0 && maxBlockSize > 0) {
         nextLinks.assign(nodes.begin(), nodes.end());
         nextWorklist.resize(numInternal);
-        nextChannels.resize(static_cast<std::size_t>(channelNum));
+        nextChannels = std::vector<ChannelStorage>(static_cast<std::size_t>(channelNum));
+        const auto reCoefficients = coefficientRefsFor(nextLinks, false);
+        const auto imCoefficients = coefficientRefsFor(nextLinks, true);
 
         for (int channel = 0; channel < channelNum; ++channel) {
             auto& storage = nextChannels[static_cast<std::size_t>(channel)];
-            storage.reNodes.reserve(numInternal);
-            storage.imNodes.reserve(numInternal);
-            for (const auto& node : nextLinks) {
-                storage.reNodes.emplace_back(detail::filterCoefficientsFor(node, false));
-                storage.imNodes.emplace_back(detail::filterCoefficientsFor(node, true));
-            }
+            storage.reNodes = std::vector<AnalysisNode>(reCoefficients.begin(), reCoefficients.end());
+            storage.imNodes = std::vector<AnalysisNode>(imCoefficients.begin(), imCoefficients.end());
 
             storage.reDelays.reserve(numBands);
             storage.imDelays.reserve(numBands);
@@ -240,7 +257,7 @@ const double* DualTreeAnalysisBank::imagBandData(int channel, int band) const no
     return subbands[static_cast<std::size_t>(band)].data();
 }
 
-void DualTreeSynthesisBank::prepare(const detail::FilterBankPlan& plan, int channelNum) {
+void DualTreeSynthesisBank::prepare(const FilterBankPlan& plan, int channelNum) {
     const auto& nodes = plan.nodes;
     const std::size_t numInternal = nodes.size();
     const std::size_t numBands = plan.bands.size();
@@ -265,15 +282,13 @@ void DualTreeSynthesisBank::prepare(const detail::FilterBankPlan& plan, int chan
             nextLevelPlans[static_cast<std::size_t>(node.cell.depth)].push_back(tick);
         }
 
-        nextChannels.resize(static_cast<std::size_t>(channelNum));
+        nextChannels = std::vector<ChannelStorage>(static_cast<std::size_t>(channelNum));
+        const auto reCoefficients = coefficientRefsFor(nodes, false);
+        const auto imCoefficients = coefficientRefsFor(nodes, true);
         for (int channel = 0; channel < channelNum; ++channel) {
             auto& storage = nextChannels[static_cast<std::size_t>(channel)];
-            storage.reNodes.reserve(numInternal);
-            storage.imNodes.reserve(numInternal);
-            for (const auto& node : nodes) {
-                storage.reNodes.emplace_back(detail::filterCoefficientsFor(node, false));
-                storage.imNodes.emplace_back(detail::filterCoefficientsFor(node, true));
-            }
+            storage.reNodes = std::vector<SynthesisNode>(reCoefficients.begin(), reCoefficients.end());
+            storage.imNodes = std::vector<SynthesisNode>(imCoefficients.begin(), imCoefficients.end());
             storage.reNodeOutput.assign(numInternal, 0.0);
             storage.imNodeOutput.assign(numInternal, 0.0);
             storage.leafReadCursors.assign(numBands, 0);
@@ -365,4 +380,4 @@ void DualTreeSynthesisBank::reset() noexcept {
     }
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

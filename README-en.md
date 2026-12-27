@@ -222,7 +222,7 @@ for (const auto& band : octaves.bands()) {
 
 #### Band Descriptors
 
-`BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth` (`1` to `12` for valid bands). Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
+`BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth`. `isValid()` returns `true` when `depth` is in `0` to `12` and `frequencyIndex` is less than $2^{\text{depth}}$. A default-constructed `BandDescriptor{0, 0}` is a valid depth-`0` value that represents the whole unsplit band (`frequencyRange()` is `{0.0, 1.0}`). The bands held by a `Topology` have `depth` in `1` to `12`. Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
 
 #### Topology and Processing Time
 
@@ -248,7 +248,7 @@ Input -> [Analysis] -> [Delay Compensation] -> [Band Processing] -> [Synthesis] 
 Subclass `dtcwpt::BandProcessor` and transfer ownership via `setBandProcessor()`. For simple band-independent processing, override `processBand()` or use `makeLambdaProcessor()`. For cross-band, cross-channel, or sidechain processing, override `processAllBands()`.
 
 - `prepare(sampleRate, maxSamplesPerBand, numBands, numChannels)`: Called during `DTCWPTProcessor::prepareToPlay()`, or immediately when `setBandProcessor()` is called on an already-prepared processor. Allocate working buffers here.
-- `processAllBands(BandData& data)`: Override for cross-band, cross-channel, or sidechain processing. The default implementation iterates over all channels and bands and calls `processBand()`.
+- `processAllBands(const BandData& data)`: Override for cross-band, cross-channel, or sidechain processing. The default implementation iterates over all channels and bands and calls `processBand()`.
 - `processBand(bandIndex, re, im, numSamples)`: Override for independent per-band processing (default is a no-op).
 - `reset()`: Clears internal state on playback restart or when `DTCWPTProcessor::reset()` is called.
 
@@ -267,15 +267,15 @@ If `sidechain` is `nullptr`, has 0 channels, or has a different sample count fro
 Inside `BandProcessor::processAllBands()`, check `BandData::hasSidechain` before reading `sidechainBands`:
 
 ```cpp
-void processAllBands(dtcwpt::BandData& data) override {
+void processAllBands(const dtcwpt::BandData& data) override {
     if (!data.hasSidechain) {
         return;
     }
 
     for (int ch = 0; ch < data.numChannels; ++ch) {
         for (int b = 0; b < data.numBands; ++b) {
-            auto& main = data.bands[ch][b];
-            auto& sc = data.sidechainBands[ch][b];
+            const auto& main = data.bands[ch][b];
+            const auto& sc = data.sidechainBands[ch][b];
             // Process using main.re, main.im and sc.re, sc.im (length main.numSamples)
         }
     }
@@ -325,7 +325,7 @@ struct BandDescriptor {
     static constexpr int kMaxDepth = 12;
 
     std::uint16_t frequencyIndex = 0; // low-to-high index within depth (0 = lowest)
-    std::uint8_t depth = 0;           // split depth (1..12 for valid bands)
+    std::uint8_t depth = 0;           // split depth (0..12 for isValid(), 1..12 for Topology bands)
 
     constexpr bool isValid() const noexcept;
     constexpr int stride() const noexcept;
@@ -385,7 +385,7 @@ public:
     virtual ~BandProcessor() = default;
     virtual void prepare(double sampleRate, int maxSamplesPerBand,
                          int numBands, int numChannels) = 0;
-    virtual void processAllBands(BandData& data);
+    virtual void processAllBands(const BandData& data);
     virtual void processBand(int bandIndex, double* re, double* im,
                              size_t numSamples);
     virtual void reset() noexcept = 0;
@@ -396,7 +396,7 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers. `makeLambdaProcessor()` throws `std::invalid_argument` when given an empty `BandProcessorFunc`.
+In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers. `BandData` is passed as `const`: a callback rewrites samples through `re` and `im`, but it cannot change the tables themselves (`bands`, `sidechainBands`, `descriptors`, and the scalar fields). `makeLambdaProcessor()` throws `std::invalid_argument` when given an empty `BandProcessorFunc`.
 
 #### Complex Conversion Utilities
 
@@ -407,7 +407,7 @@ void magPhaseToComplex(const double* mag, const double* phase,
                        double* re, double* im, size_t n) noexcept;
 ```
 
-`complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`) and are `noexcept` and allocation-free.
+`complexToMagPhase()` and `magPhaseToComplex()` support full in-place calls (`re == mag` and `im == phase`) and are `noexcept` and allocation-free. `complexToMagPhase()` supports samples whose magnitude is `0` or lies between `1e-150` and `1e150`. It computes the magnitude as the square root of the sum of the squares of `re` and `im`, so `mag` becomes positive infinity for a sample whose magnitude exceeds about `1.3e154`, and becomes `0` or loses precision for a sample whose magnitude is below about `1.5e-154`.
 
 ## Testing
 

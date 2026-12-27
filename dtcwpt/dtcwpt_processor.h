@@ -47,17 +47,18 @@ private:
     int maxSamplesPerBand_ = 0;
 
     Topology topology_;
-    DualTreeAnalysisBank mainBank_;
-    DualTreeAnalysisBank sidechainBank_;
-    DualTreeSynthesisBank synthesisBank_;
+    detail::DualTreeAnalysisBank mainBank_;
+    detail::DualTreeAnalysisBank sidechainBank_;
+    detail::DualTreeSynthesisBank synthesisBank_;
 
     BandData cachedBandData_;
     std::vector<double> silenceBuffer_;
     std::vector<double> discardBuffer_;
 
     std::uint64_t streamPos_ = 0;
-    // False until the first usable sidechain block after prepareToPlay() or reset(). While false the
-    // sidechain bank is skipped, so a processor that never receives a sidechain pays nothing for it.
+    // False until the first usable sidechain block after prepareToPlay() or reset(). prepareToPlay()
+    // allocates the sidechain bank either way. While false, processBlock() skips the sidechain
+    // analysis and reset() skips clearing the bank.
     bool sidechainBankRunning_ = false;
 
     std::unique_ptr<BandProcessor> bandProcessor_;
