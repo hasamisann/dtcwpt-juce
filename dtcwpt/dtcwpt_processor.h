@@ -47,9 +47,9 @@ private:
     int maxSamplesPerBand_ = 0;
 
     Topology topology_;
-    DualTreeAnalysisBank mainBank_;
-    DualTreeAnalysisBank sidechainBank_;
-    DualTreeSynthesisBank synthesisBank_;
+    detail::DualTreeAnalysisBank mainBank_;
+    detail::DualTreeAnalysisBank sidechainBank_;
+    detail::DualTreeSynthesisBank synthesisBank_;
 
     BandData cachedBandData_;
     std::vector<double> silenceBuffer_;

@@ -12,9 +12,9 @@ namespace {
 
 struct PreparedProcessorState {
     Topology topology;
-    DualTreeAnalysisBank mainBank;
-    DualTreeAnalysisBank sidechainBank;
-    DualTreeSynthesisBank synthesisBank;
+    detail::DualTreeAnalysisBank mainBank;
+    detail::DualTreeAnalysisBank sidechainBank;
+    detail::DualTreeSynthesisBank synthesisBank;
     BandData cachedBandData;
     std::vector<double> silenceBuffer;
     std::vector<double> discardBuffer;

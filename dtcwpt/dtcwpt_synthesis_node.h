@@ -3,7 +3,7 @@
 #include "dtcwpt_filter_structs.h"
 #include "dtcwpt_stateful_filter.h"
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 class SynthesisNode {
 public:
@@ -20,4 +20,4 @@ private:
     StatefulFilter filterHighOdd_;
 };
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

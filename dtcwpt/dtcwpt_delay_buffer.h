@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 class DelayBuffer {
 public:
@@ -27,4 +27,4 @@ private:
     int delay_ = 0;
 };
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

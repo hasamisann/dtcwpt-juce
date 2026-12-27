@@ -805,7 +805,7 @@ void testStrongExceptionSafetyBankPrepare() {
     for (int invalidSize : {0, -1}) {
         bool rejected = false;
         try {
-            dtcwpt::DelayBuffer invalid(1, invalidSize);
+            dtcwpt::detail::DelayBuffer invalid(1, invalidSize);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
@@ -813,7 +813,7 @@ void testStrongExceptionSafetyBankPrepare() {
     }
     std::size_t analysisAllocations = 0;
     {
-        dtcwpt::DualTreeAnalysisBank probe;
+        dtcwpt::detail::DualTreeAnalysisBank probe;
         probe.prepare(planA, blockSize, numChannels);
         analysisAllocations = countAllocationsDuring([&] {
             probe.prepare(planB, blockSize, 1);
@@ -826,8 +826,8 @@ void testStrongExceptionSafetyBankPrepare() {
         analysisAllocations
     };
     for (std::size_t target : analysisTargets) {
-        dtcwpt::DualTreeAnalysisBank subject;
-        dtcwpt::DualTreeAnalysisBank control;
+        dtcwpt::detail::DualTreeAnalysisBank subject;
+        dtcwpt::detail::DualTreeAnalysisBank control;
         subject.prepare(planA, blockSize, numChannels);
         control.prepare(planA, blockSize, numChannels);
         subject.processChannel(0, warmup.data(), 64);
@@ -892,7 +892,7 @@ void testStrongExceptionSafetyBankPrepare() {
 
     std::size_t synthesisAllocations = 0;
     {
-        dtcwpt::DualTreeSynthesisBank probe;
+        dtcwpt::detail::DualTreeSynthesisBank probe;
         probe.prepare(planA, numChannels);
         synthesisAllocations = countAllocationsDuring([&] {
             probe.prepare(planB, 1);
@@ -905,10 +905,10 @@ void testStrongExceptionSafetyBankPrepare() {
         synthesisAllocations
     };
     for (std::size_t target : synthesisTargets) {
-        dtcwpt::DualTreeAnalysisBank analysis;
+        dtcwpt::detail::DualTreeAnalysisBank analysis;
         analysis.prepare(planA, blockSize, 1);
-        dtcwpt::DualTreeSynthesisBank subject;
-        dtcwpt::DualTreeSynthesisBank control;
+        dtcwpt::detail::DualTreeSynthesisBank subject;
+        dtcwpt::detail::DualTreeSynthesisBank control;
         subject.prepare(planA, 1);
         control.prepare(planA, 1);
 

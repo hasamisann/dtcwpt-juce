@@ -299,7 +299,7 @@ public:
             failed = true;
         }
         expect(failed && std::ranges::equal(target.bands(), original.bands()));
-        dtcwpt::DualTreeAnalysisBank bank;
+        dtcwpt::detail::DualTreeAnalysisBank bank;
         bank.prepare(compileFilterBankPlan(target), 4, 1);
         double signal[5]{};
         bank.processChannel(0, signal, 4);

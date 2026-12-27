@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 class StatefulFilter {
 public:
@@ -24,4 +24,4 @@ private:
     size_t readOffset_ = 0;
 };
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

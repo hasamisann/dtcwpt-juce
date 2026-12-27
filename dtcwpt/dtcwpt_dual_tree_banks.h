@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 class DualTreeAnalysisBank {
 public:
@@ -24,7 +24,7 @@ public:
     DualTreeAnalysisBank(DualTreeAnalysisBank&&) noexcept = default;
     DualTreeAnalysisBank& operator=(DualTreeAnalysisBank&&) noexcept = default;
 
-    void prepare(const detail::FilterBankPlan& plan, int maxBlockSize, int channelNum);
+    void prepare(const FilterBankPlan& plan, int maxBlockSize, int channelNum);
 
     void processChannel(int channel, const double* input, std::size_t numSamples) noexcept;
 
@@ -57,7 +57,7 @@ private:
                  std::size_t numSamples) noexcept;
 
     int maxBlockSize_ = 0;
-    std::vector<detail::PlanNode> links_;
+    std::vector<PlanNode> links_;
     std::vector<ChannelStorage> channels_;
     std::vector<DenseWorkItem> worklist_;
 };
@@ -78,7 +78,7 @@ public:
     DualTreeSynthesisBank(DualTreeSynthesisBank&&) noexcept = default;
     DualTreeSynthesisBank& operator=(DualTreeSynthesisBank&&) noexcept = default;
 
-    void prepare(const detail::FilterBankPlan& plan, int channelNum);
+    void prepare(const FilterBankPlan& plan, int channelNum);
 
     void processChannelAndAverage(int channel,
                                   const DualTreeAnalysisBank& mainBank,
@@ -102,4 +102,4 @@ private:
     std::vector<ChannelStorage> channels_;
 };
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

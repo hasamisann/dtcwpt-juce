@@ -5,9 +5,9 @@
 #include <bit>
 #include <cassert>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
-void DualTreeAnalysisBank::prepare(const detail::FilterBankPlan& plan, int maxBlockSize, int channelNum) {
+void DualTreeAnalysisBank::prepare(const FilterBankPlan& plan, int maxBlockSize, int channelNum) {
     const auto& nodes = plan.nodes;
     const auto& bands = plan.bands;
     const auto& leafSubbandDelays = plan.leafSubbandDelays;
@@ -15,7 +15,7 @@ void DualTreeAnalysisBank::prepare(const detail::FilterBankPlan& plan, int maxBl
     const std::size_t numBands = bands.size();
 
     const int nextMaxBlockSize = std::max(0, maxBlockSize);
-    std::vector<detail::PlanNode> nextLinks;
+    std::vector<PlanNode> nextLinks;
     std::vector<ChannelStorage> nextChannels;
     std::vector<DenseWorkItem> nextWorklist;
 
@@ -29,8 +29,8 @@ void DualTreeAnalysisBank::prepare(const detail::FilterBankPlan& plan, int maxBl
             storage.reNodes.reserve(numInternal);
             storage.imNodes.reserve(numInternal);
             for (const auto& node : nextLinks) {
-                storage.reNodes.emplace_back(detail::filterCoefficientsFor(node, false));
-                storage.imNodes.emplace_back(detail::filterCoefficientsFor(node, true));
+                storage.reNodes.emplace_back(filterCoefficientsFor(node, false));
+                storage.imNodes.emplace_back(filterCoefficientsFor(node, true));
             }
 
             storage.reDelays.reserve(numBands);
@@ -240,7 +240,7 @@ const double* DualTreeAnalysisBank::imagBandData(int channel, int band) const no
     return subbands[static_cast<std::size_t>(band)].data();
 }
 
-void DualTreeSynthesisBank::prepare(const detail::FilterBankPlan& plan, int channelNum) {
+void DualTreeSynthesisBank::prepare(const FilterBankPlan& plan, int channelNum) {
     const auto& nodes = plan.nodes;
     const std::size_t numInternal = nodes.size();
     const std::size_t numBands = plan.bands.size();
@@ -271,8 +271,8 @@ void DualTreeSynthesisBank::prepare(const detail::FilterBankPlan& plan, int chan
             storage.reNodes.reserve(numInternal);
             storage.imNodes.reserve(numInternal);
             for (const auto& node : nodes) {
-                storage.reNodes.emplace_back(detail::filterCoefficientsFor(node, false));
-                storage.imNodes.emplace_back(detail::filterCoefficientsFor(node, true));
+                storage.reNodes.emplace_back(filterCoefficientsFor(node, false));
+                storage.imNodes.emplace_back(filterCoefficientsFor(node, true));
             }
             storage.reNodeOutput.assign(numInternal, 0.0);
             storage.imNodeOutput.assign(numInternal, 0.0);
@@ -365,4 +365,4 @@ void DualTreeSynthesisBank::reset() noexcept {
     }
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

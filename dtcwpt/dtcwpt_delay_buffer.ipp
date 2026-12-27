@@ -4,7 +4,7 @@
 #include <bit>
 #include <stdexcept>
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 DelayBuffer::DelayBuffer(int delaySamples, int blockSize)
     : delay_(delaySamples) {
@@ -51,4 +51,4 @@ void DelayBuffer::reset() noexcept {
     writeCursor_ = 0;
 }
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail

@@ -425,7 +425,7 @@ std::vector<double> delayedCopy(const std::vector<double>& input, int delaySampl
     return expected;
 }
 
-std::vector<double> delayInSpans(dtcwpt::DelayBuffer& delay, const std::vector<double>& input,
+std::vector<double> delayInSpans(dtcwpt::detail::DelayBuffer& delay, const std::vector<double>& input,
                                  const std::vector<int>& spanLengths) {
     auto output = input;
     std::size_t cursor = 0;
@@ -439,7 +439,7 @@ std::vector<double> delayInSpans(dtcwpt::DelayBuffer& delay, const std::vector<d
 
 void testDelayBufferSpanLengthInvariance() {
     {
-        dtcwpt::DelayBuffer delay(2, 1);
+        dtcwpt::detail::DelayBuffer delay(2, 1);
         std::vector<double> samples{1.0, 2.0, 3.0};
         delay.processInPlace(samples);
         expect(samples == std::vector<double>{0.0, 0.0, 1.0},
@@ -448,7 +448,7 @@ void testDelayBufferSpanLengthInvariance() {
 
     {
         const auto input = seededWhiteNoise(80, 4242U);
-        dtcwpt::DelayBuffer delay(5, 4);
+        dtcwpt::detail::DelayBuffer delay(5, 4);
         const auto output = delayInSpans(delay, input, {16, 13, 1, 12, 16, 7, 15});
         expect(output == delayedCopy(input, 5),
                "spans up to four times the prepared block size are delayed by five samples");
@@ -456,7 +456,7 @@ void testDelayBufferSpanLengthInvariance() {
 
     {
         const auto input = seededWhiteNoise(400, 4243U);
-        dtcwpt::DelayBuffer delay(5, 4);
+        dtcwpt::detail::DelayBuffer delay(5, 4);
         const auto output = delayInSpans(delay, input, {100, 3, 257, 40});
         expect(output == delayedCopy(input, 5),
                "spans longer than the internal ring are delayed by five samples");

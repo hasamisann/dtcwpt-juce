@@ -3,7 +3,7 @@
 #include "dtcwpt_filter_structs.h"
 #include "dtcwpt_stateful_filter.h"
 
-namespace dtcwpt {
+namespace dtcwpt::detail {
 
 struct AnalysisChildOutputs {
     double low = 0.0;
@@ -26,4 +26,4 @@ private:
     bool parity_ = false;
 };
 
-} // namespace dtcwpt
+} // namespace dtcwpt::detail
