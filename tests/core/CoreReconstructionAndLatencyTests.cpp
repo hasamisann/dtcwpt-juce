@@ -637,7 +637,9 @@ public:
         beginTest("Full delayed reconstruction MSE stays below -100 dB at 44.1, 48 and 96 kHz");
         testReconstructionMseAcrossSampleRates();
 
-        beginTest("SPEC-204 Frequency-weighted octaveBand(6) audio matches reference samples");
+        beginTest("SPEC-204 Frequency-weighted audio matches reference samples");
+        verifyReferenceAudio(TopologySpec::fullPacket(3), fullPacket3Reference);
+        verifyReferenceAudio(mixedDepthTopology(), mixedReference);
         verifyReferenceAudio(TopologySpec::octaveBand(6), octaveBand6Reference);
 
         beginTest("getLatency is invariant to runtime settings");
