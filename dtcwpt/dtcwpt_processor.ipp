@@ -115,9 +115,9 @@ void DTCWPTProcessor::processBlock(juce::AudioBuffer<double>& buffer,
 
 void DTCWPTProcessor::processBlockInternal(juce::AudioBuffer<double>& buffer,
                                            const juce::AudioBuffer<double>* sidechain) noexcept {
-    // Signals decaying through the filter states reach the denormal range, where each arithmetic
-    // operation costs many times more CPU. The guard also covers band callbacks and restores the
-    // caller's floating-point mode on return.
+    // Denormal values, such as an input decaying toward silence, make each arithmetic operation many
+    // times slower: a 1e-310 input took about ten times longer per block than a normal-range input.
+    // The guard also covers band callbacks and restores the caller's floating-point mode on return.
     const juce::ScopedNoDenormals noDenormals;
 
     const int numSamples = buffer.getNumSamples();
