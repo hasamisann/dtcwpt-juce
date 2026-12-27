@@ -218,7 +218,12 @@ void DTCWPTProcessor::reset() noexcept {
         return;
     }
     mainBank_.reset();
-    sidechainBank_.reset();
+    // A sidechain bank that is not running has processed nothing since prepareToPlay() or the last
+    // reset(), so it is already in the reset state. Hosts may call reset() on the processing thread,
+    // and clearing a bank takes time proportional to its node and band count.
+    if (sidechainBankRunning_) {
+        sidechainBank_.reset();
+    }
     synthesisBank_.reset();
     streamPos_ = 0;
     sidechainBankRunning_ = false;

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -617,6 +618,221 @@ void testGapResynchronization() {
     }
 }
 
+struct CapturedRun {
+    MultiChannelSignal output;
+    std::vector<CallbackSnapshot> snapshots;
+};
+
+void processBlocks(dtcwpt::DTCWPTProcessor& processor,
+                   const MultiChannelSignal& mainSignal,
+                   const MultiChannelSignal* sidechainSignal,
+                   const std::vector<int>& lengths,
+                   int& cursor,
+                   MultiChannelSignal* output = nullptr) {
+    for (int length : lengths) {
+        auto mainBuffer = makeBuffer(mainSignal, cursor, length);
+        if (sidechainSignal == nullptr) {
+            processor.processBlock(mainBuffer);
+        } else {
+            auto sidechainBuffer = makeBuffer(*sidechainSignal, cursor, length);
+            processor.processBlock(mainBuffer, &sidechainBuffer);
+        }
+        if (output != nullptr) {
+            for (int channel = 0; channel < mainBuffer.getNumChannels(); ++channel) {
+                const double* samples = mainBuffer.getReadPointer(channel);
+                auto& destination = (*output)[static_cast<std::size_t>(channel)];
+                destination.insert(destination.end(), samples, samples + length);
+            }
+        }
+        cursor += length;
+    }
+}
+
+CapturedRun runMainOnlyThenSidechainStream(dtcwpt::DTCWPTProcessor& processor,
+                                           SnapshotBandProcessor& captured,
+                                           const MultiChannelSignal& mainSignal,
+                                           const MultiChannelSignal& sidechainSignal) {
+    captured.snapshots.clear();
+    CapturedRun run;
+    run.output.resize(mainSignal.size());
+    int cursor = 0;
+    processBlocks(processor, mainSignal, nullptr, {5, 64, 2}, cursor, &run.output);
+    processBlocks(processor, mainSignal, &sidechainSignal, {64, 37, 1, 64, 130, 29, 64, 64, 51},
+                  cursor, &run.output);
+    processBlocks(processor, mainSignal, nullptr, {19, 64}, cursor, &run.output);
+    processBlocks(processor, mainSignal, &sidechainSignal, {64, 7, 64}, cursor, &run.output);
+    run.snapshots = captured.snapshots;
+    return run;
+}
+
+bool channelBandsBitEqual(const std::vector<std::vector<BandSnapshot>>& first,
+                          const std::vector<std::vector<BandSnapshot>>& second) {
+    if (first.size() != second.size()) {
+        return false;
+    }
+    for (std::size_t channel = 0; channel < first.size(); ++channel) {
+        if (first[channel].size() != second[channel].size()) {
+            return false;
+        }
+        for (std::size_t band = 0; band < first[channel].size(); ++band) {
+            if (!bandsBitEqual(first[channel][band], second[channel][band])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void expectRunMatchesFreshRun(const CapturedRun& subject, const CapturedRun& fresh,
+                              const juce::String& label) {
+    expect(subject.output.size() == fresh.output.size(), label + ": output channel counts match");
+    for (std::size_t channel = 0; channel < std::min(subject.output.size(), fresh.output.size()); ++channel) {
+        expect(bitEqual(subject.output[channel], fresh.output[channel]),
+               label + ": output is bit-identical to a freshly prepared processor");
+    }
+    expectEquals(static_cast<int>(subject.snapshots.size()), static_cast<int>(fresh.snapshots.size()),
+                 label + ": callback count matches a freshly prepared processor");
+    const std::size_t count = std::min(subject.snapshots.size(), fresh.snapshots.size());
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& subjectSnapshot = subject.snapshots[index];
+        const auto& freshSnapshot = fresh.snapshots[index];
+        expect(subjectSnapshot.hasSidechain == freshSnapshot.hasSidechain
+                   && subjectSnapshot.numChannels == freshSnapshot.numChannels
+                   && subjectSnapshot.numBands == freshSnapshot.numBands
+                   && subjectSnapshot.inputStartSample == freshSnapshot.inputStartSample
+                   && subjectSnapshot.numInputSamples == freshSnapshot.numInputSamples,
+               label + ": callback metadata matches a freshly prepared processor");
+        expect(channelBandsBitEqual(subjectSnapshot.main, freshSnapshot.main),
+               label + ": main bands are bit-identical to a freshly prepared processor");
+        expect(channelBandsBitEqual(subjectSnapshot.sidechain, freshSnapshot.sidechain),
+               label + ": sidechain bands are bit-identical to a freshly prepared processor");
+    }
+}
+
+struct ResetHistory {
+    std::string name;
+    std::function<void(dtcwpt::DTCWPTProcessor&)> apply;
+};
+
+void testResetRestoresFreshSidechainState() {
+    const std::vector<NamedTopology> topologies{
+        {"octave band depth 3", dtcwpt::Topology::octaveBand(3)},
+        {"asymmetric mixed topology", mixedDepthTopology()}
+    };
+    constexpr int totalSamples = 800;
+    const auto mainSignal = makeDistinctStereo(totalSamples, false);
+    const auto sidechainSignal = makeDistinctStereo(totalSamples, true);
+    const MultiChannelSignal earlierMain{
+        seededWhiteNoise(400, 5101U),
+        seededWhiteNoise(400, 5102U)
+    };
+    const MultiChannelSignal earlierSidechain{
+        seededWhiteNoise(400, 5201U),
+        seededWhiteNoise(400, 5202U)
+    };
+
+    const std::vector<ResetHistory> histories{
+        {"one reset before any sidechain block",
+         [](dtcwpt::DTCWPTProcessor& processor) {
+             processor.reset();
+         }},
+        {"three resets before any sidechain block",
+         [](dtcwpt::DTCWPTProcessor& processor) {
+             processor.reset();
+             processor.reset();
+             processor.reset();
+         }},
+        {"main-only blocks then two resets",
+         [&](dtcwpt::DTCWPTProcessor& processor) {
+             int cursor = 0;
+             processBlocks(processor, earlierMain, nullptr, {37, 64, 3}, cursor);
+             processor.reset();
+             processor.reset();
+         }},
+        {"sidechain blocks then one reset",
+         [&](dtcwpt::DTCWPTProcessor& processor) {
+             int cursor = 0;
+             processBlocks(processor, earlierMain, &earlierSidechain, {64, 37, 50}, cursor);
+             processor.reset();
+         }},
+        {"sidechain blocks, sidechain gap, one reset",
+         [&](dtcwpt::DTCWPTProcessor& processor) {
+             int cursor = 0;
+             processBlocks(processor, earlierMain, &earlierSidechain, {64, 37}, cursor);
+             processBlocks(processor, earlierMain, nullptr, {13, 64}, cursor);
+             processor.reset();
+         }},
+        {"sidechain blocks then two resets",
+         [&](dtcwpt::DTCWPTProcessor& processor) {
+             int cursor = 0;
+             processBlocks(processor, earlierMain, &earlierSidechain, {64, 37, 50}, cursor);
+             processor.reset();
+             processor.reset();
+         }},
+        {"sidechain blocks, reset, main-only blocks, reset",
+         [&](dtcwpt::DTCWPTProcessor& processor) {
+             int cursor = 0;
+             processBlocks(processor, earlierMain, &earlierSidechain, {64, 37, 50}, cursor);
+             processor.reset();
+             cursor = 0;
+             processBlocks(processor, earlierMain, nullptr, {41, 64}, cursor);
+             processor.reset();
+         }},
+        {"sidechain blocks, sidechain gap, three resets",
+         [&](dtcwpt::DTCWPTProcessor& processor) {
+             int cursor = 0;
+             processBlocks(processor, earlierMain, &earlierSidechain, {64, 37}, cursor);
+             processBlocks(processor, earlierMain, nullptr, {13, 64}, cursor);
+             processor.reset();
+             processor.reset();
+             processor.reset();
+         }}
+    };
+
+    for (const auto& topology : topologies) {
+        dtcwpt::DTCWPTProcessor fresh;
+        auto freshCapture = std::make_unique<SnapshotBandProcessor>();
+        auto* freshCaptured = freshCapture.get();
+        fresh.setBandProcessor(std::move(freshCapture));
+        fresh.prepareToPlay(kSampleRate, 64, topology.config, 2);
+        const auto freshRun = runMainOnlyThenSidechainStream(fresh, *freshCaptured,
+                                                             mainSignal, sidechainSignal);
+
+        bool sawSidechainSamples = false;
+        bool sawSidechainDistinctFromMain = false;
+        for (const auto& snapshot : freshRun.snapshots) {
+            if (!snapshot.hasSidechain) {
+                continue;
+            }
+            for (std::size_t channel = 0; channel < snapshot.sidechain.size(); ++channel) {
+                for (std::size_t band = 0; band < snapshot.sidechain[channel].size(); ++band) {
+                    sawSidechainSamples = sawSidechainSamples
+                        || !snapshot.sidechain[channel][band].re.empty();
+                    sawSidechainDistinctFromMain = sawSidechainDistinctFromMain
+                        || !bandsBitEqual(snapshot.sidechain[channel][band], snapshot.main[channel][band]);
+                }
+            }
+        }
+        expect(sawSidechainSamples,
+               juce::String(topology.name) + ": fresh run delivers sidechain subband samples");
+        expect(sawSidechainDistinctFromMain,
+               juce::String(topology.name) + ": fresh run sidechain bands differ from main bands");
+
+        for (const auto& history : histories) {
+            dtcwpt::DTCWPTProcessor processor;
+            auto capture = std::make_unique<SnapshotBandProcessor>();
+            auto* captured = capture.get();
+            processor.setBandProcessor(std::move(capture));
+            processor.prepareToPlay(kSampleRate, 64, topology.config, 2);
+            history.apply(processor);
+            const auto run = runMainOnlyThenSidechainStream(processor, *captured,
+                                                            mainSignal, sidechainSignal);
+            expectRunMatchesFreshRun(run, freshRun,
+                                     juce::String(topology.name) + ", " + juce::String(history.name));
+        }
+    }
+}
+
 void processSingleBlock(dtcwpt::DTCWPTProcessor& processor,
                         const MultiChannelSignal& mainSignal,
                         const MultiChannelSignal* sidechainSignal,
@@ -787,6 +1003,9 @@ public:
 
         beginTest("Sidechain gap resynchronization preserves counts and phase alignment");
         testGapResynchronization();
+
+        beginTest("reset before or after sidechain use restores the freshly prepared sidechain state");
+        testResetRestoresFreshSidechainState();
 
         beginTest("Sidechain channel count adaptation and invalid sidechain handling");
         testChannelCountAdaptationAndInvalidSidechain();
