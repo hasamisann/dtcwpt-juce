@@ -2,6 +2,7 @@
   BEGIN_JUCE_MODULE_DECLARATION
 
   ID:                   dtcwpt
+  vendor:               LTSU
   version:              0.2.0
   name:                 DT-CWPT Core Library
   description:          Dual-Tree Complex Wavelet Packet Transform for real-time audio processing.
