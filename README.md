@@ -301,7 +301,7 @@ void setBandProcessor(std::unique_ptr<BandProcessor> processor);
 - `prepareToPlay()`: 有限かつ正の`sampleRate`、`maxBlockSize > 0`、`channelNum > 0`、および`topology`を要求します。検証失敗、確保失敗、または登録済み`BandProcessor::prepare()`の例外送出時は既存の準備済み状態をそのまま保持します（登録済み`BandProcessor`自身の既存状態まで保持するには、ユーザ側の`BandProcessor::prepare()`実装も強い例外安全を満たす必要があります）。
 - `processBlock()`: 任意のブロック長をストリーミング処理します。`maxBlockSize`を超えるブロックは内部で`maxBlockSize`以下のチャンクに分割して処理します。2引数版に1チャンネル以上かつメインと同一サンプル数の`sidechain`（`nullptr`可）を渡すと、超過ブロックでもサイドチェーンを同期してチャンク分割処理します。実行中は`juce::ScopedNoDenormals`で非正規化数の演算を無効にし、`BandProcessor`のコールバックもこの状態で呼び出します。戻るときに呼び出し元の浮動小数点モードを復元します。
 - `getLatency()`: トポロジーの最大フィルタ経路遅延をサンプル数で返します。ホストの`maxBlockSize`には依存しません。
-- `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。
+- `getTailLengthSamples()`: フィルタバンクの応答が残るテール長をサンプル数で返します。入力の最後の非ゼロサンプルから`getLatency() + getTailLengthSamples()`サンプルを過ぎると、出力は0になります。この値は、各バンドのサンプルに、同じバンドの同じ位置にある実部と虚部の線形結合（ゲインや位相回転）だけを適用する処理を対象としています。過去のサンプルを保持する処理や、別のバンドのサンプルを書き込む処理では、出力がこの長さを超えて続くことがあります。
 - `getTopology()`: 現在の準備済み`Topology`への参照を返します。
 - `reset()`: 確保を行わずに全ストリーム状態をゼロ初期化し、登録済み`BandProcessor::reset()`も呼びます。オーディオ処理と並行に呼ばないでください。
 - `setBandProcessor()`: `BandProcessor`の所有権を取得します。準備完了済みであればコミット前に`prepare()`を呼び、成功後に差し替えて`reset()`を呼びます。オーディオ停止中に呼んでください。

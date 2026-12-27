@@ -109,24 +109,21 @@ void computeDerivedMetrics(FilterBankPlan& plan) {
                                             imagMetrics.pathDelays[band]));
     }
 
-    for (std::size_t band = 0; band < numBands; ++band) {
-        const int rateFactor = bands[band].stride();
-        const int treeDelays[2] = {realMetrics.pathDelays[band], imagMetrics.pathDelays[band]};
-        const TreePathMetrics* treeMetrics[2] = {&realMetrics, &imagMetrics};
-        for (int tree = 0; tree < 2; ++tree) {
-            const int bandDelaySamples =
-                ((plan.latency - treeDelays[tree]) / rateFactor) * rateFactor;
-            const int tail = treeMetrics[tree]->analysisEnds[band]
-                + treeMetrics[tree]->synthesisEnds[band]
-                + bandDelaySamples - plan.latency;
-            plan.tailLength = std::max(plan.tailLength, tail);
-        }
-    }
-
     plan.leafSubbandDelays.resize(numBands);
     for (std::size_t band = 0; band < numBands; ++band) {
         const int rateFactor = bands[band].stride();
         plan.leafSubbandDelays[band] = (plan.latency - realMetrics.pathDelays[band]) / rateFactor;
+    }
+
+    for (std::size_t band = 0; band < numBands; ++band) {
+        // A band callback may move signal between the real and imaginary parts, which sends one tree's
+        // analysis output through the other tree's synthesis. The two trees' kernels end at different
+        // samples, so the tail takes the latest analysis end and the latest synthesis end separately.
+        const int analysisEnd = std::max(realMetrics.analysisEnds[band], imagMetrics.analysisEnds[band]);
+        const int synthesisEnd = std::max(realMetrics.synthesisEnds[band], imagMetrics.synthesisEnds[band]);
+        const int bandDelaySamples = plan.leafSubbandDelays[band] * bands[band].stride();
+        plan.tailLength = std::max(plan.tailLength,
+                                   analysisEnd + synthesisEnd + bandDelaySamples - plan.latency);
     }
 }
 

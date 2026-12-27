@@ -421,6 +421,76 @@ void testTailContractForTopology(const TopologyCase& topologyCase) {
            juce::String(topologyCase.name) + ": zeroing a band should expose ring-out beyond latency");
 }
 
+int quadratureRotationRingOut(const TopologySpec& topology, int rotatedBand, int impulseOffset) {
+    dtcwpt::DTCWPTProcessor processor;
+    processor.setBandProcessor(dtcwpt::makeLambdaProcessor(
+        [rotatedBand](int bandIndex, double* re, double* im, size_t numSamples) {
+            if (bandIndex != rotatedBand) {
+                return;
+            }
+            for (size_t index = 0; index < numSamples; ++index) {
+                const double real = re[index];
+                re[index] = -im[index];
+                im[index] = real;
+            }
+        }));
+    processor.prepareToPlay(kSampleRate, kPreparedBlockSize, topology, 1);
+
+    const int latency = processor.getLatency();
+    const int tail = processor.getTailLengthSamples();
+    auto input = makeMultiChannelSignal(1, unitImpulse(impulseOffset + 1, impulseOffset));
+    auto result = runStream(processor, input, {kPreparedBlockSize}, nullptr,
+                            SidechainRouting::none, latency + tail + 64);
+
+    const auto& output = result.output[0];
+    int lastSignificant = -1;
+    for (int index = 0; index < static_cast<int>(output.size()); ++index) {
+        if (!(std::abs(output[static_cast<std::size_t>(index)]) <= kTailZeroTolerance)) {
+            lastSignificant = index;
+        }
+    }
+    return lastSignificant - impulseOffset;
+}
+
+void testTailCoversQuadratureRotation() {
+    const std::vector<TopologyCase> cases{
+        {"full packet depth 1", dtcwpt::Topology::fullPacket(1)},
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3)},
+        {"octave band depth 4", dtcwpt::Topology::octaveBand(4)},
+        {"asymmetric mixed topology", mixedDepthTopology()}
+    };
+    for (const auto& topologyCase : cases) {
+        dtcwpt::DTCWPTProcessor probe;
+        probe.prepareToPlay(kSampleRate, kPreparedBlockSize, topologyCase.config, 1);
+        const int bound = probe.getLatency() + probe.getTailLengthSamples();
+        const int offsets = std::min(1 << topologyCase.config.maxDepth(), 8);
+
+        int worst = -1;
+        for (int band = 0; band < topologyCase.config.numBands(); ++band) {
+            for (int offset = 0; offset < offsets; ++offset) {
+                worst = std::max(worst, quadratureRotationRingOut(topologyCase.config, band, offset));
+            }
+        }
+        expect(worst <= bound,
+               juce::String(topologyCase.name) + ": rotated-band ring-out " + juce::String(worst)
+                   + " stays within latency + tail " + juce::String(bound));
+        expect(worst > probe.getLatency(),
+               juce::String(topologyCase.name) + ": rotating a band exposes ring-out beyond latency");
+    }
+
+    dtcwpt::DTCWPTProcessor twoBand;
+    twoBand.prepareToPlay(kSampleRate, kPreparedBlockSize, dtcwpt::Topology::fullPacket(1), 1);
+    int twoBandWorst = -1;
+    for (int band = 0; band < 2; ++band) {
+        for (int offset = 0; offset < 2; ++offset) {
+            twoBandWorst = std::max(twoBandWorst,
+                                    quadratureRotationRingOut(dtcwpt::Topology::fullPacket(1), band, offset));
+        }
+    }
+    expectEquals(twoBandWorst, twoBand.getLatency() + twoBand.getTailLengthSamples(),
+                 "two-band rotated ring-out reaches latency + tail exactly");
+}
+
 void testTailLengthReferenceBounds() {
     struct TailReferenceCase {
         std::string name;
@@ -429,11 +499,11 @@ void testTailLengthReferenceBounds() {
         int expectedTail;
     };
     const std::vector<TailReferenceCase> cases{
-        {"full packet depth 1", dtcwpt::Topology::fullPacket(1), 8, 7},
-        {"full packet depth 3", dtcwpt::Topology::fullPacket(3), 86, 85},
-        {"octave band depth 8", dtcwpt::Topology::octaveBand(8), 3310, 3309},
-        {"octave band depth 12", dtcwpt::Topology::octaveBand(12), 53230, 53229},
-        {"asymmetric mixed topology", mixedDepthTopology(), 398, 397}
+        {"full packet depth 1", dtcwpt::Topology::fullPacket(1), 8, 8},
+        {"full packet depth 3", dtcwpt::Topology::fullPacket(3), 86, 86},
+        {"octave band depth 8", dtcwpt::Topology::octaveBand(8), 3310, 3310},
+        {"octave band depth 12", dtcwpt::Topology::octaveBand(12), 53230, 53230},
+        {"asymmetric mixed topology", mixedDepthTopology(), 398, 398}
     };
     for (const auto& reference : cases) {
         dtcwpt::DTCWPTProcessor processor;
@@ -579,6 +649,9 @@ public:
         testTailContractForTopology({"octave band depth 3", dtcwpt::Topology::octaveBand(3)});
         testTailContractForTopology({"octave band depth 6", dtcwpt::Topology::octaveBand(6)});
         testTailContractForTopology({"asymmetric mixed topology", mixedDepthTopology()});
+
+        beginTest("getTailLengthSamples bounds ring-out when a band callback mixes real and imaginary parts");
+        testTailCoversQuadratureRotation();
     }
 };
 

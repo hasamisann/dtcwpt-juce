@@ -203,7 +203,7 @@ class FilterBankPlanTests : public juce::UnitTest {
         const int depth = topology.maxDepth();
         if (plan.nodes.size() + 1 != plan.bands.size() || !std::ranges::equal(plan.bands, topology.bands())
             || plan.leafSubbandDelays.size() != plan.bands.size() || plan.latency != 8 + 13 * ((1 << depth) - 2)
-            || plan.tailLength != plan.latency - 1) {
+            || plan.tailLength != plan.latency) {
             return false;
         }
         std::vector<int> visits(plan.nodes.size(), 0);
