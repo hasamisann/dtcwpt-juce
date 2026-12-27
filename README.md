@@ -36,6 +36,7 @@ JUCE8向けDual-Tree Complex Wavelet Packet Transformライブラリ
 
 - JUCE: 8.0.18-securityでテスト設定済み（依存モジュールは`juce_core`と`juce_audio_basics`）
 - C++標準: C++20以降（`dtcwpt.h`で`minimumCppStandard: 20`を指定）
+- 対象環境: 64ビット環境（`std::size_t`が64ビット未満の環境ではコンパイルエラーになります）
 - CMake: 3.22以降（ユニットテストおよびベンチマークのビルド時）
 - 対応チャンネル数: 1チャンネル以上の任意チャンネル数
 - オーディオバッファ型: `juce::AudioBuffer<double>`

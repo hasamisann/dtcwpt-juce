@@ -36,6 +36,7 @@ With this multiresolution tiling and magnitude/phase separation, DT-CWPT is well
 
 - JUCE: tested against 8.0.18-security (module dependencies: `juce_core` and `juce_audio_basics`)
 - C++ standard: C++20 or later (`minimumCppStandard: 20` in `dtcwpt.h`)
+- Target platforms: 64-bit only (compilation fails where `std::size_t` is narrower than 64 bits)
 - CMake: 3.22 or later (for building unit tests and benchmarks)
 - Supported channel counts: any positive channel count (`channelNum >= 1`)
 - Audio buffer type: `juce::AudioBuffer<double>`

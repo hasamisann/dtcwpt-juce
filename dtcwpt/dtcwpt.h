@@ -14,6 +14,13 @@
 
 #pragma once
 
+#include <cstddef>
+
+// Buffer capacities are computed in std::size_t from int arguments, and a 32-bit std::size_t can
+// overflow in those calculations (the DelayBuffer capacity is one case). 32-bit targets are
+// therefore unsupported and stop here at compile time.
+static_assert(sizeof(std::size_t) >= 8, "dtcwpt supports 64-bit targets only");
+
 #include "dtcwpt_filter_structs.h"
 #include "dtcwpt_filter_coeffs.h"
 #include "dtcwpt_stateful_filter.h"
