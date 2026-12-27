@@ -27,6 +27,8 @@ struct BandDescriptor {
     std::uint16_t frequencyIndex = 0;
     std::uint8_t depth = 0;
 
+    // Depth 0 is valid: the default-constructed {0, 0} is the unsplit root cell, which the filter bank plan
+    // uses for its root node, so it cannot serve as an invalid sentinel. Topology bands have depth 1 to kMaxDepth.
     constexpr bool isValid() const noexcept {
         return depth <= kMaxDepth && frequencyIndex < (1u << depth);
     }

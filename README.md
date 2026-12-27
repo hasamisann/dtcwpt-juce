@@ -222,7 +222,7 @@ for (const auto& band : octaves.bands()) {
 
 #### バンド記述子（BandDescriptor）
 
-`BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`（`1`〜`12`）を持つ軽量な値型です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
+`BandDescriptor`は同深度内での周波数番号`frequencyIndex`（`0`が最低域）と深さ`depth`を持つ軽量な値型です。`isValid()`は、`depth`が`0`〜`12`で`frequencyIndex`が$2^{\text{depth}}$未満のときに`true`を返します。デフォルト構築した`BandDescriptor{0, 0}`は、分割前の全帯域（`frequencyRange()`が`{0.0, 1.0}`）を表す深さ`0`の有効な値です。`Topology`が保持する帯域の`depth`は`1`〜`12`です。`Topology::bands()`および`BandProcessor::processAllBands()`へ渡される`BandData::descriptors`（`std::span<const BandDescriptor>`）は常に低域から高域の順に並んでおり、`stride()`、`frequencyRange()`、`isLowestFrequencyBand()`、`isHighestFrequencyBand()`、`lowerHalf()`、`upperHalf()`、`contains()`をメモリ確保なしで参照できます。
 
 #### トポロジーと処理時間
 
@@ -325,7 +325,7 @@ struct BandDescriptor {
     static constexpr int kMaxDepth = 12;
 
     std::uint16_t frequencyIndex = 0; // 同深度内の周波数順番号（0 = 最低域）
-    std::uint8_t depth = 0;           // 分割の深さ（有効帯域は1〜12）
+    std::uint8_t depth = 0;           // 分割の深さ（isValid()は0〜12、Topologyの帯域は1〜12）
 
     constexpr bool isValid() const noexcept;
     constexpr int stride() const noexcept;

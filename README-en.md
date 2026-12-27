@@ -222,7 +222,7 @@ for (const auto& band : octaves.bands()) {
 
 #### Band Descriptors
 
-`BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth` (`1` to `12` for valid bands). Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
+`BandDescriptor` is a compact value type storing `frequencyIndex` within its depth (`0` = lowest frequency) and `depth`. `isValid()` returns `true` when `depth` is in `0` to `12` and `frequencyIndex` is less than $2^{\text{depth}}$. A default-constructed `BandDescriptor{0, 0}` is a valid depth-`0` value that represents the whole unsplit band (`frequencyRange()` is `{0.0, 1.0}`). The bands held by a `Topology` have `depth` in `1` to `12`. Both `Topology::bands()` and `BandData::descriptors` (`std::span<const BandDescriptor>` passed to `BandProcessor::processAllBands()`) are always ordered from lowest to highest frequency, exposing `stride()`, `frequencyRange()`, `isLowestFrequencyBand()`, `isHighestFrequencyBand()`, `lowerHalf()`, `upperHalf()`, and `contains()` with zero allocations.
 
 #### Topology and Processing Time
 
@@ -325,7 +325,7 @@ struct BandDescriptor {
     static constexpr int kMaxDepth = 12;
 
     std::uint16_t frequencyIndex = 0; // low-to-high index within depth (0 = lowest)
-    std::uint8_t depth = 0;           // split depth (1..12 for valid bands)
+    std::uint8_t depth = 0;           // split depth (0..12 for isValid(), 1..12 for Topology bands)
 
     constexpr bool isValid() const noexcept;
     constexpr int stride() const noexcept;
