@@ -25,26 +25,23 @@ inline int runRegisteredUnitTests(int argc, char* argv[], const TestRunnerOption
     juce::UnitTestRunner runner;
     runner.setPassesAreLogged(options.passesAreLogged);
 
-    if (options.matchNameBySubstring) {
-        juce::Array<juce::UnitTest*> selected;
-        for (auto* test : juce::UnitTest::getAllTests()) {
-            if (!options.categoryFilter.isEmpty() && test->getCategory() != options.categoryFilter) {
-                continue;
-            }
-            if (testName == "*" || test->getName().contains(testName)) {
-                selected.add(test);
-            }
+    const auto nameIsSelected = [&](const juce::String& candidate) {
+        if (testName == "*" || testName.isEmpty()) {
+            return true;
         }
-        runner.runTests(selected, 42);
-    } else if (testName == "*") {
-        juce::Array<juce::UnitTest*> selected;
-        for (auto* test : juce::UnitTest::getAllTests()) {
+        return options.matchNameBySubstring ? candidate.contains(testName) : candidate == testName;
+    };
+
+    juce::Array<juce::UnitTest*> selected;
+    for (auto* test : juce::UnitTest::getAllTests()) {
+        if (!options.categoryFilter.isEmpty() && test->getCategory() != options.categoryFilter) {
+            continue;
+        }
+        if (nameIsSelected(test->getName())) {
             selected.add(test);
         }
-        runner.runTests(selected, 42);
-    } else {
-        runner.runTestsWithName(testName, 42);
     }
+    runner.runTests(selected, 42);
 
     int totalPasses = 0;
     int totalFailures = 0;
