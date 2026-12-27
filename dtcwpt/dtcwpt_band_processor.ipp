@@ -1,5 +1,8 @@
 #include "dtcwpt_band_processor.h"
 
+#include <stdexcept>
+#include <utility>
+
 namespace dtcwpt {
 
 void BandProcessor::processAllBands(BandData& data) {
@@ -37,6 +40,12 @@ private:
 } // namespace
 
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func) {
+    // Calling an empty function throws std::bad_function_call on the audio thread, where processBlock
+    // can only discard it and pass the bands through unprocessed. Rejecting it here reports the mistake
+    // at setup time.
+    if (!func) {
+        throw std::invalid_argument("Band processor function must not be empty");
+    }
     return std::make_unique<LambdaBandProcessor>(std::move(func));
 }
 

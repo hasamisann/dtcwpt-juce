@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -342,6 +343,25 @@ void testDefaultDelegationAndLambdaProcessor() {
            "lambda processor modifications affect reconstructed output");
 }
 
+void testMakeLambdaProcessorRejectsEmptyFunction() {
+    bool threwInvalidArgument = false;
+    try {
+        auto processor = dtcwpt::makeLambdaProcessor(dtcwpt::BandProcessorFunc{});
+    } catch (const std::invalid_argument&) {
+        threwInvalidArgument = true;
+    }
+    expect(threwInvalidArgument, "empty function is rejected with std::invalid_argument");
+
+    void (*nullCallback)(int, double*, double*, size_t) = nullptr;
+    bool threwForNullPointer = false;
+    try {
+        auto processor = dtcwpt::makeLambdaProcessor(nullCallback);
+    } catch (const std::invalid_argument&) {
+        threwForNullPointer = true;
+    }
+    expect(threwForNullPointer, "null function pointer is rejected with std::invalid_argument");
+}
+
 class EventRecordingBandProcessor : public dtcwpt::BandProcessor {
 public:
     EventRecordingBandProcessor(std::string nameIn, std::vector<std::string>* eventsIn)
@@ -643,6 +663,9 @@ public:
 
         beginTest("Default processAllBands delegation and makeLambdaProcessor");
         testDefaultDelegationAndLambdaProcessor();
+
+        beginTest("makeLambdaProcessor rejects an empty function");
+        testMakeLambdaProcessorRejectsEmptyFunction();
 
         beginTest("BandProcessor registration lifecycle");
         testRegistrationLifecycle();

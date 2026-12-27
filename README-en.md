@@ -391,7 +391,7 @@ using BandProcessorFunc =
 std::unique_ptr<BandProcessor> makeLambdaProcessor(BandProcessorFunc func);
 ```
 
-In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers.
+In `BandProcessor::prepare()`, `maxSamplesPerBand` is the upper bound on samples delivered to a single band in one `processAllBands()` call (`ceil(maxBlockSize / 2^minDepth)`). Pointers and `descriptors` inside `BandData` are zero-copy views into the processor's internal buffers. `makeLambdaProcessor()` throws `std::invalid_argument` when given an empty `BandProcessorFunc`.
 
 #### Complex Conversion Utilities
 
